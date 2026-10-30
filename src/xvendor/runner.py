@@ -39,6 +39,17 @@ def _killpg(pgid: int, sig: int) -> None:
         pass
 
 
+def _failure_error(vendor_error: str | None, rc: int, ok: bool, response: str) -> str:
+    """The vendor's own message, else the first reason the round counted as failed."""
+    if vendor_error:
+        return vendor_error
+    if rc != 0:
+        return f"rc {rc}"
+    if not ok:
+        return "missing completion event"
+    return "empty response"
+
+
 def run_round(
     store: JobStore,
     job: str,
@@ -73,15 +84,19 @@ def run_round(
             raise
         lines: list[str] = []
         with open(rd / "stderr.log", "wb") as err, open(rd / "events.jsonl", "wb") as out:
-            proc = subprocess.Popen(
-                argv,
-                cwd=meta["cwd"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                start_new_session=True,
-                env=popen_env,
-            )
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=meta["cwd"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=err,
+                    start_new_session=True,
+                    env=popen_env,
+                )
+            except OSError as e:  # e.g. E2BIG when the brief exceeds the argv limit
+                final = {"status": "failed", "run_pid": None, "run_pgid": None, "error": f"{type(e).__name__}: {e}"}
+                raise
             # start_new_session makes the child its own process group leader: pgid == pid
             store.update(job, run_pgid=proc.pid)
 
@@ -140,7 +155,7 @@ def run_round(
             run_pid=None,
             run_pgid=None,
             session=session or meta["session"],
-            error=vendor.error(lines) if status == "failed" else None,
+            error=_failure_error(vendor.error(lines), rc, ok, response) if status == "failed" else None,
         )
         return status
     finally:

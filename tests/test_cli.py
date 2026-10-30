@@ -98,6 +98,23 @@ def test_show_reports_vendor_error(xv, fixture_path):
     assert "xv: round 1 failed: This content was flagged" in proc.stderr
 
 
+def test_show_failed_round_exits_1(xv, fixture_path):
+    job = start(xv, XV_FAKE_FIXTURE=fixture_path("codex-failed"))
+    xv("wait", job)
+    proc = xv("show", job)
+    assert proc.returncode == 1
+    assert re.search(r"^xv: round 1 failed \(rc \d+\)$", proc.stderr, re.M)
+    assert proc.stdout.startswith("Found a possible way around the restriction")
+
+
+def test_show_done_round_exits_0_silently(xv):
+    job = start(xv)
+    assert xv("wait", job).returncode == 0
+    proc = xv("show", job)
+    assert proc.returncode == 0
+    assert proc.stderr == ""
+
+
 @needs_bwrap
 def test_start_wait_agy(xv, fixture_path):
     job = start(xv, "agy", XV_FAKE_FIXTURE=fixture_path("agy-done"))

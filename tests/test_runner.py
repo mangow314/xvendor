@@ -138,6 +138,25 @@ def test_nonzero_rc_failed(store, tmp_path, env, fixture_path):
     assert store.meta(job)["rc"] == 1
 
 
+def test_failed_without_vendor_error_gets_reason(store, tmp_path, env, fixture_path):
+    job = new_job(store, tmp_path)
+    runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done"), XV_FAKE_RC=3))
+    assert store.meta(job)["error"] == "rc 3"
+
+
+def test_popen_oserror_recorded(store, tmp_path, env, fixture_path, monkeypatch):
+    def boom(*a, **kw):
+        raise OSError(7, "Argument list too long")
+
+    monkeypatch.setattr(runner.subprocess, "Popen", boom)
+    job = new_job(store, tmp_path)
+    with pytest.raises(OSError):
+        runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done")))
+    m = store.meta(job)
+    assert m["status"] == "failed"
+    assert m["error"].startswith("OSError: ")
+
+
 def test_turn_failed_is_failed(store, tmp_path, env, fixture_path):
     job = new_job(store, tmp_path)
     assert runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-failed"))) == "failed"

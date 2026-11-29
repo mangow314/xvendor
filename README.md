@@ -407,9 +407,6 @@ namespaces). On Linux with `CI` set, a bubblewrap that cannot start fails
 those tests instead, so a runner that restricts user namespaces does not pass
 by skipping. How the GIF and the diagrams were made: [docs/demo/](docs/demo/).
 
-Related: [xv-band](https://github.com/mangow314/mango-mods/tree/master/xv-band)
-in mango-mods shows running xv jobs in a row above the Claude Code prompt.
-
 ## License
 
 [MIT](LICENSE)

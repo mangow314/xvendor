@@ -16,7 +16,8 @@ from xvendor.jobs import JobError, JobStore
 
 DEFAULT_TIMEOUT = 1200
 DOCTOR_TIMEOUT = 180
-DOCTOR_PROMPT = "Reply with exactly: OK"
+DOCTOR_PROBE = "xv-doctor-probe"
+DOCTOR_PROMPT = f"Run this shell command and reply with its output and nothing else: ls -i {DOCTOR_PROBE}"
 LIST_DAYS = 3
 PROFILE_RE = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -412,13 +413,25 @@ def _doctor(vendor: str) -> tuple[str | None, int]:
         return f"bwrap cannot create a pid namespace: {err}", 0
     # a real round through the same sandbox and env as `xv start`: catches login, quota and capacity errors
     with tempfile.TemporaryDirectory(prefix="xv-doctor-") as d:
+        probe = Path(d) / DOCTOR_PROBE
+        probe.touch()
+        # A round can end as done while every shell command failed (codex 2026-12-11). Only a command that ran
+        # in the sandbox knows the inode; file content could also reach the reply through a read tool.
+        expected = f"{probe.stat().st_ino} {DOCTOR_PROBE}"
         store = JobStore(Path(d))
         job = store.create(vendor, d, DOCTOR_TIMEOUT, True, None, DOCTOR_PROMPT, None, pidns)
         status = runner.run_round(store, job, 1, vendor_for(vendor), popen_env=runner.scrub_env(os.environ))
         meta = store.meta(job)
         secs = meta.get("secs") or 0
         if status == "done":
-            return None, secs
+            reply = (store.round_dir(job, 1) / "response.md").read_text(encoding="utf-8", errors="replace")
+            if re.search(rf"\b{re.escape(expected)}\b", " ".join(reply.split())):
+                return None, secs
+            said = shown([" ".join(reply.split())[:200]])
+            return (
+                f"the round finished but the shell command did not run (no `ls -i` output in the reply): {said}",
+                secs,
+            )
         tail = " | ".join(_stderr_tail(store.round_dir(job, 1))) or "no output"
         return meta.get("error") or f"ping round {status} (rc {meta.get('rc')}): {tail}", secs
 

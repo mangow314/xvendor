@@ -24,7 +24,7 @@
 - Linux 或 macOS。在 Arch Linux 與 macOS 26.5 上測試（兩者差異見[macOS](#macos)）。
 - Python 3.12 以上，安裝用 [uv](https://docs.astral.sh/uv/)。
 - 至少一個廠商 CLI，已安裝並登入：[codex](https://github.com/openai/codex)（`codex exec`）或 agy（Google 的 Antigravity CLI，`agy -p`）。
-- Linux 上兩家廠商都需要 [bubblewrap](https://github.com/containers/bubblewrap)（`bwrap`）；macOS 上 agy 需要系統內建的 `/usr/bin/sandbox-exec`。沒有時 `xv start` 會拒絕執行。每家廠商也要先互動執行過一次，讓它的狀態目錄存在；否則這一輪會失敗（tmux pane 會顯示缺什麼）。
+- Linux 上兩家廠商都需要 [bubblewrap](https://github.com/containers/bubblewrap)（`bwrap`）0.5.0 以上；macOS 上 agy 需要系統內建的 `/usr/bin/sandbox-exec`。沒有時 `xv start` 會拒絕執行。0.5.0 是第一個有 `--perms` 的版本（[release notes](https://github.com/containers/bubblewrap/releases/tag/v0.5.0)），`xv` 每個回合都會傳這個參數；`xv` 不檢查版本，`bwrap` 太舊時每個回合都會在廠商啟動前失敗，錯誤是 `bwrap: Unknown option --perms`。每家廠商也要先互動執行過一次，讓它的狀態目錄存在；否則這一輪會失敗（tmux pane 會顯示缺什麼）。
 - 選用：tmux。在 tmux 裡每個 job 有即時 pane；不在 tmux 裡就背景執行，用 `xv show` 讀結果。
 - 用 plugin 需要 Claude Code。
 
@@ -63,7 +63,7 @@ xv stop <job>                      # 中途砍掉這一輪；session 保留
 xv list [--all]                    # 執行中＋最近 3 天的 job（--all 列全部）
 xv close <job>                     # 關掉 job 的 pane
 xv watch <job>                     # 在任何終端機跟看執行中的這一輪
-xv doctor [codex] [agy]            # 每家跑一次極小的真實請求：現在能不能開 job
+xv doctor [codex] [agy]            # 每家跑一次極小的真實請求：現在能不能在 job 裡跑 shell 指令
 
 # codex profile（檔案放在 ~/.codex 或 $CODEX_HOME）
 xv start codex --profile xv-review --file brief.md                 # review：關閉 web search
@@ -123,13 +123,14 @@ exclude = ["*PASSWORD*", "*PASSW*", "*CRED*"]
 - **唯讀根目錄。** 整個檔案系統掛成唯讀。可寫的只有廠商自己的狀態目錄、每輪專用的暫存目錄（跑完即刪，並設為 `TMPDIR`），以及寫入模式下的 `DIR`（必須是 linked worktree；`DIR/.git` 不可為 symlink，主 repo 不可位於 `DIR` 內）。worktree 的整個 git 目錄（含 `DIR/.git`）保持唯讀，所以外廠不能 `git add`（含 gitlink）、`commit`、切分支，不能改 git 設定檔。你自己的 git 設定從 worktree 內執行的程式（`textconv`、`filter`、`core.hooksPath`）不在保護範圍，見「寫入模式」。威脅模型邊界：`xv` 擋的是外廠從 `DIR` 內能做的事；你自己在 `DIR` 外建的、指回 `DIR` 的 symlink，或把廠商 state 目錄和 repo 放進彼此裡面，不在防護範圍。
 - **獨立 pid 命名空間。** bwrap 加 `--unshare-pid`：round 結束時外廠留下的背景行程（含 `setsid` 出去的）一併結束，宿主行程對它不可見（`/proc/<pid>/root` 無從利用）。在遮蔽部分 `/proc` 的 Docker 容器裡，kernel 不允許掛新的 `/proc`，`xv start` 會帶著 bwrap 的錯誤停下。解法二選一：容器加 `--security-opt systempaths=unconfined` 重建；或設 `XV_NO_PIDNS=1`，唯讀 job 不開 pid 命名空間（背景行程會活過 round，`/proc` 看得到宿主行程，`--write` 一律拒絕）。
 - **`/run` 與 X11 隱藏。** `/run`、`/tmp/.X11-unix` 和預設的 tmux socket 目錄（`$TMUX_TMPDIR` 或 `/tmp` 下的 `tmux-<uid>`）被換成空的記憶體資料夾。唯讀掛載擋不住對路徑型 unix socket 的 `connect()`，而這些目錄裡正是能在沙箱外執行指令的 socket：`docker.sock`（`docker` 群組的使用者等同 root）、系統與使用者 D-Bus、`systemd --user`、X11 display、你的 tmux server。只有當 `/etc/resolv.conf` 是指向 `/run` 的 symlink 時，才把它的目標補回去，讓 DNS 仍可用。
+- **codex 的 app-server socket 隱藏。** `/tmp/codex-daemon-<uid>` 用同樣的方式換成空的記憶體資料夾，權限 0700（codex 要求的權限）。你機器上跑著的 codex app-server 把 socket 放在這裡，而 `codex exec --remote unix://` 可以把 prompt 交給這種 server 在沙箱外執行；不蓋住的話，agy 的 shell 指令連得到它。這個資料夾只屬於該回合、可寫，和上面幾個一樣。有一樣東西在 `xv` 裡會失效：設定成 `codex-desktop://` 網址的 MCP server，它要透過這個目錄裡的 socket 連線。
 - **憑證蓋掉**（目錄換成空資料夾，檔案換成空檔）。家目錄下：`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.config/gh`、`~/.kube`、`~/.git-credentials`、`~/.npmrc`、`~/.pgpass`、`~/.netrc`、`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.gemini/antigravity-cli/antigravity-oauth-token`、`~/.gemini/antigravity-cli/conversations`、`~/.gemini/oauth_creds.json`、`~/.gemini/google_accounts.json`、`~/.mozilla`、`~/.config/google-chrome`、`~/.config/chromium`、`~/.config/BraveSoftware`、`~/.config/Bitwarden CLI`、`~/.config/gcloud`、`~/.docker/config.json`、`~/.password-store`、`~/.claude.json`、`~/.claude/projects`、`~/.codex/sessions`、`~/.codex/history.jsonl`，macOS 上另有 `~/Library/Application Support` 下的 Chrome、Chromium、Brave、Firefox、Bitwarden CLI 資料夾與 `~/Library/Cookies`，以及各專案的 `.env`：`~/projects/*/.env`、`~/projects/*/.env.*`、`~/projects/*/*/.env`、`~/projects/*/.envrc`。（以 `src/xvendor/isolation.py` 的 `SECRET_PATHS`、`SECRET_GLOBS` 為準。）位於該廠商自己狀態目錄內的項目對該廠商不蓋，所以它保有自己的登入。
 - **狀態目錄可寫，設定鎖唯讀。** 廠商必須能寫自己的狀態，所以該目錄可寫，但之後無沙箱的執行會載入的項目維持唯讀：
   - agy，`~/.gemini/antigravity-cli`：`settings.json`、`builtin`。`bin` 改以每輪用完即丟的副本蓋上（agy 每次執行 shell 指令前會重寫 `bin/agentapi`，副本讓它寫得進去，宿主的檔案不變、round 結束副本就刪）。
   - codex，`$CODEX_HOME`（預設 `~/.codex`）：`config.toml`、`AGENTS.md`、`hooks`、`rules`、`skills`、`plugins`、`agents`，以及每個 `*.config.toml` profile 檔。`config.toml` 與 `hooks` 必須存在，否則這一輪會被拒絕，而不是在無保護下執行。
 - **環境變數清洗。** 名稱符合 `key`、`token`、`secret`、`passw`、`cred`、`auth`（不分大小寫）的變數不會傳給廠商，`GIT_CONFIG_*` 整個家族也不傳。這些一律保留：`XV_DATA`、`XV_PANE`、`CODEX_HOME`、`PATH`、`HOME`、`TMPDIR`、`TERM`、`LANG`、`TMUX`、`TMUX_PANE` 與 `LC_*`。bwrap 內 `TMUX`、`TMUX_PANE` 會被 unset。廠商靠檔案登入，不靠環境變數。
 - **codex 自己的沙箱**（`-s read-only`，寫入模式為 `workspace-write`）保留作為第二層。追問輪會再傳一次當前模式的 sandbox（唯讀 job 是 `read-only`，寫入 job 是 `workspace-write`），以 `-c sandbox_mode=...` 傳入，因為 resume 的 codex session 不會沿用第一輪的旗標。所有 `-c` 都放在 `exec` 前面：`exec` 或 `resume` 後面只要出現 `-c`，codex 就會丟掉最外層的全部 `-c`，包括包裝腳本帶入的 `model_provider`。
-- **替 codex 在主機上建一個目錄（Linux）。** 跑 codex 的回合前，`/tmp/codex-daemon-<uid>` 不存在時 `xv` 會建立它（權限 0700、空的），已存在就不動。codex 的沙箱在每個 shell 指令前都要建這個目錄（它放 app-server socket 的地方）；`/tmp` 在 `bwrap` 裡是唯讀的，開機後又會清空，所以沒有它時每個指令都會失敗，錯誤是 `error building bubblewrap command: Read-only file system (os error 30)`，而回合仍以 `done` 結束。這是 `xv` 自己在主機上、job 目錄之外做的一次寫入；外廠能寫的範圍沒有變大。
+- **在主機上建一個目錄（Linux）。** 每個回合前（codex 或 agy 都一樣），`/tmp/codex-daemon-<uid>` 不存在時 `xv` 會建立它（權限 0700、空的），已存在就不動。理由有兩個。第一，codex 的沙箱在每個 shell 指令前都要建這個目錄（它放 app-server socket 的地方）；`/tmp` 在 `bwrap` 裡是唯讀的，開機後又會清空，所以沒有它時每個指令都會失敗，錯誤是 `error building bubblewrap command: Read-only file system (os error 30)`，而回合仍以 `done` 結束。第二，`bwrap` 只蓋得住回合開始時已經存在的目錄（見「codex 的 app-server socket 隱藏」）：目錄不存在的話，agy 回合跑到一半時主機上才啟動的 codex，會讓它的 socket 出現在沙箱裡。這是 `xv` 自己在主機上、job 目錄之外做的一次寫入，沒裝 codex 的機器上也會做。
 - **agy 自己的 `--sandbox`** 擋不住它的寫檔工具，所以 `xv` 不靠它。
 - **寧可拒絕，不降級。** 缺 `bwrap`（Linux）或 `/usr/bin/sandbox-exec`（macOS），或是其他平台時，`xv start agy` 直接拒絕。Linux 上 codex 也需要 `bwrap`。**macOS 上 codex 不經 `xv` 隔離**：只有 codex 自己的沙箱，`xv` 會印出一行說明。
 

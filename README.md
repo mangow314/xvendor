@@ -42,9 +42,14 @@ The repo holds two things:
 - At least one vendor CLI, installed and logged in:
   [codex](https://github.com/openai/codex) (`codex exec`) or agy (Google's
   Antigravity CLI, `agy -p`).
-- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) on Linux,
-  for both vendors; on macOS the built-in `/usr/bin/sandbox-exec`, for agy.
-  Without it, `xv start` refuses to run. Each vendor must
+- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) 0.5.0 or
+  later on Linux, for both vendors; on macOS the built-in
+  `/usr/bin/sandbox-exec`, for agy. Without it, `xv start` refuses to run.
+  0.5.0 is the first release with `--perms`
+  ([release notes](https://github.com/containers/bubblewrap/releases/tag/v0.5.0)),
+  which `xv` passes in every round; `xv` does not check the version, and
+  with an older `bwrap` every round fails with `bwrap: Unknown option
+  --perms` before the vendor starts. Each vendor must
   also have been run once interactively so its state directory exists;
   otherwise the round fails (the tmux pane shows what is missing).
 - Optional: tmux. Inside tmux each job gets a live pane; outside tmux it runs
@@ -90,7 +95,7 @@ xv stop <job>                      # cut a round short; the session is kept
 xv list [--all]                    # running jobs + jobs from the last 3 days (--all: every job)
 xv close <job>                     # close the job's pane
 xv watch <job>                     # follow a running round from any terminal
-xv doctor [codex] [agy]            # one tiny real round per vendor: can it run a job right now?
+xv doctor [codex] [agy]            # one tiny real round per vendor: can it run a shell command in a job right now?
 
 # codex profiles (files in ~/.codex, or $CODEX_HOME)
 xv start codex --profile xv-review --file brief.md                 # review: web search off
@@ -214,6 +219,14 @@ bubblewrap (`bwrap`) layout:
   is effectively root), the system and user D-Bus, `systemd --user`, the X11
   display, your tmux server. Only `/etc/resolv.conf`'s target is put back
   when it is a symlink into `/run`, so DNS still works.
+- **codex's app-server sockets hidden.** `/tmp/codex-daemon-<uid>` is covered
+  the same way, with an empty in-memory folder of mode 0700 (the mode codex
+  requires). A codex app-server running on your machine keeps its sockets
+  there, and `codex exec --remote unix://` hands such a server a prompt to
+  run outside the sandbox; agy's shell commands could otherwise reach them.
+  The folder is private to the round and writable, like the ones above.
+  One thing stops working inside `xv`: an MCP server configured with a
+  `codex-desktop://` URL, which connects through a socket in that directory.
 - **Credentials blanked out** (directories become empty folders, files become
   empty files) under your home directory: `~/.ssh`, `~/.aws`, `~/.gnupg`,
   `~/.config/gh`, `~/.kube`, `~/.git-credentials`, `~/.npmrc`, `~/.pgpass`,
@@ -256,15 +269,18 @@ bubblewrap (`bwrap`) layout:
   not keep the first round's flag. Every `-c` goes before `exec`: a `-c`
   after `exec` or `resume` makes codex drop all top-level `-c`, including a
   wrapper script's `model_provider`.
-- **One directory created on the host for codex (Linux).** Before a codex
-  round `xv` creates `/tmp/codex-daemon-<uid>` (mode 0700, empty) if it is
-  missing, and never changes one that exists. codex's sandbox creates this
-  directory, its app-server socket directory, before every shell command;
-  `/tmp` is read-only inside `bwrap` and emptied at boot, so without it
-  every command fails with `error building bubblewrap command: Read-only
-  file system (os error 30)` while the round still ends as `done`. This
-  is a write by `xv` itself on the host, outside its job directory; nothing
-  new becomes writable for the vendor.
+- **One directory created on the host (Linux).** Before every round, codex
+  or agy, `xv` creates `/tmp/codex-daemon-<uid>` (mode 0700, empty) if it is
+  missing, and never changes one that exists. Two reasons. codex's sandbox
+  creates this directory, its app-server socket directory, before every
+  shell command; `/tmp` is read-only inside `bwrap` and emptied at boot, so
+  without it every command fails with `error building bubblewrap command:
+  Read-only file system (os error 30)` while the round still ends as `done`.
+  And `bwrap` can only cover a directory that exists when the round starts
+  (see "codex's app-server sockets hidden"): were it missing, a codex started
+  on the host in the middle of an agy round would put its sockets in view.
+  This is a write by `xv` itself on the host, outside its job directory, and
+  it happens even on a machine without codex.
 - **agy's own `--sandbox`** does not stop its file-writing tools, so `xv`
   does not rely on it.
 - **Refuse, never degrade.** `xv start agy` refuses when `bwrap` (Linux) or

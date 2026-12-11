@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from xvendor import cli, isolation, runner
 from xvendor.jobs import JOB_ID_RE
 
 needs_bwrap = pytest.mark.usefixtures("real_bwrap")
@@ -401,9 +402,45 @@ def test_ask_refuses_when_other_writer_running(xv, tmp_path):
 
 
 def test_doctor_ok(xv):
-    proc = xv("doctor", "codex")
+    proc = xv("doctor", "codex", XV_FAKE_RUN_PROMPT=1)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert re.fullmatch(r"codex  ok  \d+s\n", proc.stdout)
+
+
+@pytest.fixture
+def doctor_in_process(fake_home, fakes_dir, fixture_path, monkeypatch):
+    """cli._doctor("codex") against the fake codex without bwrap, so the reply check runs where no sandbox can."""
+    monkeypatch.setattr(isolation, "pidns_error", lambda: None)
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+    monkeypatch.setenv("PATH", f"{fakes_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("XV_FAKE_FIXTURE", str(fixture_path("codex-done")))
+    return lambda: cli._doctor("codex")[0]
+
+
+def test_doctor_passes_when_the_command_ran(doctor_in_process, monkeypatch):
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    assert doctor_in_process() is None
+
+
+def test_doctor_does_not_accept_a_bare_number(doctor_in_process, monkeypatch):
+    # replies that report a failure carry numbers of their own ("os error 30")
+    inode_only = f"{sys.executable} -c \"import os; print(os.stat('{cli.DOCTOR_PROBE}').st_ino)\""
+    monkeypatch.setattr(cli, "DOCTOR_PROMPT", f"Run: {inode_only}")
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    assert doctor_in_process().startswith("the round finished but the shell command did not run")
+
+
+def test_doctor_does_not_accept_the_inode_inside_a_longer_number(doctor_in_process, monkeypatch):
+    longer = f"{sys.executable} -c \"import os; print('7%d %s' % (os.stat('{cli.DOCTOR_PROBE}').st_ino, '{cli.DOCTOR_PROBE}'))\""
+    monkeypatch.setattr(cli, "DOCTOR_PROMPT", f"Run: {longer}")
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    assert doctor_in_process().startswith("the round finished but the shell command did not run")
+
+
+def test_doctor_fails_when_the_round_is_done_but_no_command_ran(doctor_in_process):
+    problem = doctor_in_process()
+    assert problem.startswith("the round finished but the shell command did not run")
+    assert "### Data directory paths" in problem
 
 
 def test_doctor_reports_vendor_error(xv, fixture_path):

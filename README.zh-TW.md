@@ -24,7 +24,7 @@
 - Linux 或 macOS。在 Arch Linux 與 macOS 26.5 上測試（兩者差異見[macOS](#macos)）。
 - Python 3.12 以上，安裝用 [uv](https://docs.astral.sh/uv/)。
 - 至少一個廠商 CLI，已安裝並登入：[codex](https://github.com/openai/codex)（`codex exec`）或 agy（Google 的 Antigravity CLI，`agy -p`）。
-- Linux 上兩家廠商都需要 [bubblewrap](https://github.com/containers/bubblewrap)（`bwrap`）；macOS 上 agy 需要系統內建的 `/usr/bin/sandbox-exec`。沒有時 `xv start` 會拒絕執行。每家廠商也要先互動執行過一次，讓它的狀態目錄存在；否則這一輪會失敗（tmux pane 會顯示缺什麼）。
+- Linux 上兩家廠商都需要 [bubblewrap](https://github.com/containers/bubblewrap)（`bwrap`）0.5.0 以上；macOS 上 agy 需要系統內建的 `/usr/bin/sandbox-exec`。沒有時 `xv start` 會拒絕執行。0.5.0 是第一個有 `--perms` 的版本（[release notes](https://github.com/containers/bubblewrap/releases/tag/v0.5.0)），`xv` 每個回合都會傳這個參數；`xv` 不檢查版本，`bwrap` 太舊時每個回合都會在廠商啟動前失敗，錯誤是 `bwrap: Unknown option --perms`。每家廠商也要先互動執行過一次，讓它的狀態目錄存在；否則這一輪會失敗（tmux pane 會顯示缺什麼）。
 - 選用：tmux。在 tmux 裡每個 job 有即時 pane；不在 tmux 裡就背景執行，用 `xv show` 讀結果。
 - 用 plugin 需要 Claude Code。
 

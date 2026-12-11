@@ -430,6 +430,13 @@ def test_doctor_does_not_accept_a_bare_number(doctor_in_process, monkeypatch):
     assert doctor_in_process().startswith("the round finished but the shell command did not run")
 
 
+def test_doctor_does_not_accept_the_inode_inside_a_longer_number(doctor_in_process, monkeypatch):
+    longer = f"{sys.executable} -c \"import os; print('7%d %s' % (os.stat('{cli.DOCTOR_PROBE}').st_ino, '{cli.DOCTOR_PROBE}'))\""
+    monkeypatch.setattr(cli, "DOCTOR_PROMPT", f"Run: {longer}")
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    assert doctor_in_process().startswith("the round finished but the shell command did not run")
+
+
 def test_doctor_fails_when_the_round_is_done_but_no_command_ran(doctor_in_process):
     problem = doctor_in_process()
     assert problem.startswith("the round finished but the shell command did not run")

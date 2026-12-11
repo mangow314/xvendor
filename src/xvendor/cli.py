@@ -425,7 +425,7 @@ def _doctor(vendor: str) -> tuple[str | None, int]:
         secs = meta.get("secs") or 0
         if status == "done":
             reply = (store.round_dir(job, 1) / "response.md").read_text(encoding="utf-8", errors="replace")
-            if expected in " ".join(reply.split()):
+            if re.search(rf"\b{re.escape(expected)}\b", " ".join(reply.split())):
                 return None, secs
             said = shown([" ".join(reply.split())[:200]])
             return (

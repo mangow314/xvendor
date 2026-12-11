@@ -42,9 +42,14 @@ The repo holds two things:
 - At least one vendor CLI, installed and logged in:
   [codex](https://github.com/openai/codex) (`codex exec`) or agy (Google's
   Antigravity CLI, `agy -p`).
-- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) on Linux,
-  for both vendors; on macOS the built-in `/usr/bin/sandbox-exec`, for agy.
-  Without it, `xv start` refuses to run. Each vendor must
+- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) 0.5.0 or
+  later on Linux, for both vendors; on macOS the built-in
+  `/usr/bin/sandbox-exec`, for agy. Without it, `xv start` refuses to run.
+  0.5.0 is the first release with `--perms`
+  ([release notes](https://github.com/containers/bubblewrap/releases/tag/v0.5.0)),
+  which `xv` passes in every round; `xv` does not check the version, and
+  with an older `bwrap` every round fails with `bwrap: Unknown option
+  --perms` before the vendor starts. Each vendor must
   also have been run once interactively so its state directory exists;
   otherwise the round fails (the tmux pane shows what is missing).
 - Optional: tmux. Inside tmux each job gets a live pane; outside tmux it runs

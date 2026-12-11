@@ -203,7 +203,9 @@ def ensure_codex_daemon_dir() -> None:
     except FileExistsError:
         pass
     except OSError as e:
-        raise UnsupportedPlatform(f"cannot create {path}, which codex's sandbox needs to run any command: {e}") from e
+        raise UnsupportedPlatform(
+            f"cannot create {path} (codex's socket directory, which xv hides from the vendor in every round): {e}"
+        ) from e
 
 
 def wrap(vendor: str, argv: list[str], tmpdir: Path, writable: Path | None = None, pidns: bool = True) -> list[str]:

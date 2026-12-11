@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import socket
 import stat
@@ -112,6 +113,21 @@ def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, t
     assert str(shared / "job") in wrap("codex", ["codex"], shared / "xv-codex-1", cwd=shared / "job")
     assert isolation.tmp_cwd_error(shared / "job", shared) is None
     assert isolation.tmp_cwd_error(tmp_path, tmp_path / "t") is None  # outside /tmp nothing is put back
+
+
+def test_tmpdir_is_resolved_before_it_is_compared_and_bound(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    shared = tmp_root / "shared"
+    (shared / "xv-codex-1").mkdir(parents=True)
+    (shared / "job").mkdir()
+    link = tmp_path / "link"  # TMPDIR set to a symlink: mkdtemp returns the path through it
+    link.symlink_to(shared)
+    with pytest.raises(ValueError, match="cannot be the job's directory"):
+        wrap("codex", ["codex"], link / "xv-codex-1", cwd=shared)
+    argv = wrap("codex", ["codex"], link / "xv-codex-1", cwd=shared / "job")
+    real = str(shared / "xv-codex-1")
+    assert seq_at(argv, "--bind", real, real) and seq_at(argv, "--setenv", "TMPDIR", real)
+    assert str(link / "xv-codex-1") not in argv
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="mknod of a socket needs root outside Linux; the check is bwrap's")
@@ -767,6 +783,29 @@ def test_write_repo_under_tmp_gets_its_git_dir_back_readonly(tmp_path, monkeypat
     wt, gitdir = make_worktree(tmp_path / "elsewhere")
     common = str(gitdir.parent.parent)
     assert not seq_at(wrap("codex", ["codex"], tmp_path / "t", wt), "--ro-bind", common, common)
+
+
+@needs_git
+@pytest.mark.skipif(sys.platform != "linux", reason="mknod of a socket needs root outside Linux; the check is bwrap's")
+def test_write_dir_and_its_repo_under_tmp_get_the_job_directory_checks(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    base = tmp_root / "repo"
+    base.mkdir()
+    wt, gitdir = make_worktree(base)
+    common = gitdir.parent.parent
+    elsewhere = tmp_path / "elsewhere"  # --cwd wins over --write, and here it is not under /tmp
+    elsewhere.mkdir()
+    assert str(wt) in wrap("codex", ["codex"], tmp_path / "t", wt, cwd=elsewhere)
+    for sock, top, role in (
+        (wt / "s", wt, "the --write directory"),
+        (common / "fsmonitor--daemon.ipc", common, "the repository of the --write directory"),
+    ):
+        os.mknod(sock, stat.S_IFSOCK | 0o600)
+        with pytest.raises(ValueError, match=re.escape(f"{top} cannot be {role}: it holds the unix socket {sock}")):
+            wrap("codex", ["codex"], tmp_path / "t", wt, cwd=elsewhere)
+        sock.unlink()
+    with pytest.raises(ValueError, match=re.escape(f"{wt} cannot be the --write directory")):
+        wrap("codex", ["codex"], wt / "xv-codex-1", wt, cwd=elsewhere)  # it holds xv's temporary directory
 
 
 @needs_git

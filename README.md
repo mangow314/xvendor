@@ -232,8 +232,12 @@ bubblewrap (`bwrap`) layout:
   under `/tmp` that has a unix socket anywhere inside it (`/tmp/.X11-unix`,
   say, or a scratch directory where a test server listens) and names the
   socket; a job directory with a subdirectory `xv` cannot list is refused
-  too, because `xv` cannot tell what is in it. The check runs when the job starts and before each round; a socket
-  that appears in the job directory after that is within the vendor's reach.
+  too, because `xv` cannot tell what is in it. In write mode `DIR` and the
+  `.git` of its repository get the same checks when they lie under `/tmp`.
+  The checks run when the job starts and before each round. They do not
+  cover what comes later: a socket that appears in one of these directories
+  after the check, or a filesystem mounted on the host after the round has
+  started, is within the vendor's reach.
   codex's sandbox creates `/tmp/codex-daemon-<uid>` before every shell
   command, and in the private `/tmp` it can. (While `/tmp` was the host's,
   read-only, every command failed with `error building bubblewrap command:

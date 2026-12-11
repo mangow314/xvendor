@@ -201,25 +201,26 @@ def state_dir(vendor: str) -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
 
 
-def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
-    """Why _bwrap will not put cwd (already resolved) back into its private /tmp, or None. tmpdir is xv's temporary
-    directory for the round, or the directory it will be made in."""
-    if not cwd.is_relative_to(TMP):
+def tmp_cwd_error(path: Path, tmpdir: Path, role: str = "the job's directory") -> str | None:
+    """Why _bwrap will not put path (already resolved) back into its private /tmp, or None. tmpdir is xv's temporary
+    directory for the round, or the directory it will be made in, resolved too. role names what path is to the job:
+    its directory, the --write directory or that directory's repository."""
+    if not path.is_relative_to(TMP):
         return None
-    if cwd == Path(TMP) or tmpdir.is_relative_to(cwd):
+    if path == Path(TMP) or tmpdir.is_relative_to(path):
         return (
-            f"{cwd} cannot be the job's directory: {TMP} is private inside the sandbox, and xv puts one job directory "
+            f"{path} cannot be {role}: {TMP} is private inside the sandbox, and xv puts single directories "
             f"back into it, not {TMP} itself or a directory that holds everyone's temporary files; use a subdirectory"
         )
     # a socket directory of the host (X11, tmux, a codex app-server), or a directory above one, must not come back
     try:
-        found = _socket_under(cwd)
+        found = _socket_under(path)
     except OSError as e:
         # a directory that can be entered but not listed can still hold a socket with a known name
-        return f"{cwd} cannot be the job's directory: xv could not look for unix sockets in it: {e}"
+        return f"{path} cannot be {role}: xv could not look for unix sockets in it: {e}"
     if found:
         return (
-            f"{cwd} cannot be the job's directory: it holds the unix socket {found}, which the vendor could "
+            f"{path} cannot be {role}: it holds the unix socket {found}, which the vendor could "
             f"connect to once xv puts the directory back into the sandbox's private {TMP}"
         )
     return None
@@ -422,6 +423,7 @@ def _bwrap(
     # A read-only mount does not stop connect() to path-based unix sockets. /tmp becomes an empty tmpfs (see TMP):
     # of the host's, the vendor sees only what the binds below put back, each as writable as it was before. The
     # job's own directory comes first, so that every mask and writable bind nested in it still lands on top.
+    tmpdir = tmpdir.resolve()  # TMPDIR may be a symlink; the paths it is compared with below are resolved
     hide = ["--tmpfs", TMP]
     back = cwd if cwd is not None and cwd.is_relative_to(TMP) else None
     if back is not None:
@@ -489,6 +491,10 @@ def _bwrap(
         # the vendor cannot add (gitlinks included), commit, switch branches or plant config the host's git would
         # read. DIR/.git is ro-bound back after the --bind of DIR.
         common = linked_worktree_gitdir(writable, own_state).parent.parent
+        # what comes back from the host's /tmp here gets the same checks as the job's directory
+        for path, role in ((writable, "the --write directory"), (common, "the repository of the --write directory")):
+            if not in_view(str(path)) and (why := tmp_cwd_error(path, tmpdir, role)):
+                raise ValueError(why)
         if not in_view(str(common)):
             write += ["--ro-bind", str(common), str(common)]  # git in DIR reads the repository through it
         write += ["--bind", str(writable), str(writable), "--ro-bind", str(writable / ".git"), str(writable / ".git")]

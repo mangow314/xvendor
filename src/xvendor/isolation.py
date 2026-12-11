@@ -387,7 +387,7 @@ def _bwrap(
         hide += ["--tmpfs", d]
     # The sockets of a codex app-server running on the host live here; `codex exec --remote unix://` hands such a
     # server a prompt to run outside this sandbox (codex-rs/exec/src/remote.rs in 0.177.1, read, not exercised).
-    # codex only accepts the directory with mode 0700.
+    # codex only accepts the directory with mode 0700. run_round creates it first, so a round always has it covered.
     d = str(codex_daemon_dir())
     if os.path.isdir(d):
         hide += ["--perms", "0700", "--tmpfs", d]

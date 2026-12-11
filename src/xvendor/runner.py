@@ -66,7 +66,9 @@ def run_round(
             built = vendor.build(n, meta["session"], prompt, meta["profile"], meta.get("mode", "read"))
             if meta.get("mode") == "write" and has_gitlinks(Path(meta["writable"])):
                 raise RuntimeError(f"{meta['writable']} now has submodule entries (gitlinks); refusing the write round")
-            if vendor.name == "codex" and sys.platform == "linux":
+            # for agy too: bwrap can only cover the directory if it exists when the round starts, and a codex
+            # started on the host mid-round would otherwise put its sockets in view
+            if sys.platform == "linux":
                 ensure_codex_daemon_dir()
             argv = wrap(vendor.name, built, tmpdir, writable, pidns=meta.get("pidns", True))
         except (UnsupportedPlatform, ValueError, RuntimeError) as e:

@@ -42,14 +42,9 @@ The repo holds two things:
 - At least one vendor CLI, installed and logged in:
   [codex](https://github.com/openai/codex) (`codex exec`) or agy (Google's
   Antigravity CLI, `agy -p`).
-- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) 0.5.0 or
-  later on Linux, for both vendors; on macOS the built-in
-  `/usr/bin/sandbox-exec`, for agy. Without it, `xv start` refuses to run.
-  0.5.0 is the first release with `--perms`
-  ([release notes](https://github.com/containers/bubblewrap/releases/tag/v0.5.0)),
-  which `xv` passes in every round; `xv` does not check the version, and
-  with an older `bwrap` every round fails with `bwrap: Unknown option
-  --perms` before the vendor starts. Each vendor must
+- [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) on Linux,
+  for both vendors; on macOS the built-in `/usr/bin/sandbox-exec`, for agy.
+  Without it, `xv start` refuses to run. Each vendor must
   also have been run once interactively so its state directory exists;
   otherwise the round fails (the tmux pane shows what is missing).
 - Optional: tmux. Inside tmux each job gets a live pane; outside tmux it runs
@@ -193,7 +188,8 @@ bubblewrap (`bwrap`) layout:
 
 - **Read-only root.** The whole filesystem is mounted read-only. The only
   writable places are the vendor's own state directory, a per-round temp
-  directory (deleted afterwards, exported as `TMPDIR`), and, in write mode,
+  directory (deleted afterwards, exported as `TMPDIR`), the private `/tmp`
+  described below (nothing in it reaches the host), and, in write mode,
   `DIR` (a linked worktree; `DIR/.git` must not be a symlink and the main
   repository must not sit inside `DIR`). The worktree's whole git directory
   stays read-only, `DIR/.git` included, so the vendor cannot `git add`
@@ -211,22 +207,62 @@ bubblewrap (`bwrap`) layout:
   `--security-opt systempaths=unconfined`, or set `XV_NO_PIDNS=1` to run read-only jobs without a
   pid namespace: leftover background processes then outlive the round, host processes are visible
   under `/proc`, and `--write` is refused.
-- **`/run` and X11 hidden.** `/run`, `/tmp/.X11-unix` and the default tmux
-  socket directory (`$TMUX_TMPDIR` or `/tmp`, `tmux-<uid>`) are covered by
-  empty in-memory folders. A read-only mount does not stop `connect()` to a
-  path-based unix socket, and those directories hold the sockets that run
-  commands outside the sandbox: `docker.sock` (anyone in the `docker` group
-  is effectively root), the system and user D-Bus, `systemd --user`, the X11
-  display, your tmux server. Only `/etc/resolv.conf`'s target is put back
-  when it is a symlink into `/run`, so DNS still works.
-- **codex's app-server sockets hidden.** `/tmp/codex-daemon-<uid>` is covered
-  the same way, with an empty in-memory folder of mode 0700 (the mode codex
-  requires). A codex app-server running on your machine keeps its sockets
-  there, and `codex exec --remote unix://` hands such a server a prompt to
-  run outside the sandbox; agy's shell commands could otherwise reach them.
-  The folder is private to the round and writable, like the ones above.
-  One thing stops working inside `xv`: an MCP server configured with a
-  `codex-desktop://` URL, which connects through a socket in that directory.
+- **`/tmp` is private.** Inside the sandbox `/tmp` is an empty in-memory
+  folder, writable, and gone when the round ends. A read-only mount does not
+  stop `connect()` to a path-based unix socket, and programs on your machine
+  keep listening sockets all over the real `/tmp`: the X11 display, your
+  tmux server, a codex app-server (`codex exec --remote unix://` hands it a
+  prompt to run outside the sandbox), Claude Code, Chromium's
+  `SingletonSocket`. So the vendor sees nothing of the host's `/tmp` except
+  what `xv` puts back, each as writable as it was before:
+  - the per-round temp directory (writable);
+  - the vendor's state directory and, in write mode, `DIR`, when they lie
+    under `/tmp` (writable, with the same read-only parts as anywhere else),
+    plus the `.git` of `DIR`'s repository (read-only);
+  - the job's directory (`--cwd`, by default the current directory),
+    read-only, with everything inside it.
+
+  Anything else the vendor should read has to be in the job's directory or
+  outside `/tmp`. A file under `/tmp` that the request only names by path,
+  such as an evidence folder in a scratch directory, is not there for the
+  vendor; `--file` is unaffected, because `xv` reads that file itself.
+  `xv start` refuses a job directory that is `/tmp` itself or that holds
+  the directory `xv` makes its temp directories in (`$TMPDIR`): putting it
+  back would put back everything else in it. It also refuses a job directory
+  under `/tmp` that has a unix socket anywhere inside it (`/tmp/.X11-unix`,
+  say, or a scratch directory where a test server listens) and names the
+  socket; a job directory with a subdirectory `xv` cannot list is refused
+  too, because `xv` cannot tell what is in it. In write mode `DIR` and the
+  `.git` of its repository get the same checks when they lie under `/tmp`.
+  The checks run when the job starts and before each round. They do not
+  cover what comes later: a socket that appears in one of these directories
+  after the check, or a filesystem mounted on the host after the round has
+  started, is within the vendor's reach.
+  codex's sandbox creates `/tmp/codex-daemon-<uid>` before every shell
+  command, and in the private `/tmp` it can. (While `/tmp` was the host's,
+  read-only, every command failed with `error building bubblewrap command:
+  Read-only file system (os error 30)` unless that directory already
+  existed, and the round still ended as `done`.) One thing stops working
+  inside `xv`: an MCP server configured with a `codex-desktop://` URL, which
+  connects through a socket in that directory on the host.
+- **`/run` and desktop-app sockets hidden.** For the same reason `/run` is
+  covered by an empty in-memory folder: it holds `docker.sock` (anyone in
+  the `docker` group is effectively root), the system and user D-Bus and
+  `systemd --user`. Only `/etc/resolv.conf`'s target is put back when it is
+  a symlink into `/run`, so DNS still works. Covered the same way, where
+  they exist: the tmux socket directory when `$TMUX_TMPDIR` moves it out of
+  `/tmp`, and under your home directory `~/.cache/com.bitwarden.desktop`,
+  `~/.config/herdr`, `~/.config/*/NativeMessagingHosts`,
+  `~/.var/app/*/config/*/NativeMessagingHosts` and
+  `~/.var/app/*/.mozilla/native-messaging-hosts` (the Bitwarden desktop app
+  listens in its own folder and in each browser's native-messaging folder;
+  the list is `SOCKET_DIRS` in `src/xvendor/isolation.py`). A socket that
+  another program keeps elsewhere under your home directory is not covered.
+  Abstract unix sockets (a name in the network namespace, no file) are not
+  covered either: the vendor needs the network, so the sandbox shares the
+  host's network namespace, and hiding paths does nothing to them. An X
+  server that also listens on the abstract name `@/tmp/.X11-unix/X0` stays
+  reachable that way.
 - **Credentials blanked out** (directories become empty folders, files become
   empty files) under your home directory: `~/.ssh`, `~/.aws`, `~/.gnupg`,
   `~/.config/gh`, `~/.kube`, `~/.git-credentials`, `~/.npmrc`, `~/.pgpass`,
@@ -269,18 +305,6 @@ bubblewrap (`bwrap`) layout:
   not keep the first round's flag. Every `-c` goes before `exec`: a `-c`
   after `exec` or `resume` makes codex drop all top-level `-c`, including a
   wrapper script's `model_provider`.
-- **One directory created on the host (Linux).** Before every round, codex
-  or agy, `xv` creates `/tmp/codex-daemon-<uid>` (mode 0700, empty) if it is
-  missing, and never changes one that exists. Two reasons. codex's sandbox
-  creates this directory, its app-server socket directory, before every
-  shell command; `/tmp` is read-only inside `bwrap` and emptied at boot, so
-  without it every command fails with `error building bubblewrap command:
-  Read-only file system (os error 30)` while the round still ends as `done`.
-  And `bwrap` can only cover a directory that exists when the round starts
-  (see "codex's app-server sockets hidden"): were it missing, a codex started
-  on the host in the middle of an agy round would put its sockets in view.
-  This is a write by `xv` itself on the host, outside its job directory, and
-  it happens even on a machine without codex.
 - **agy's own `--sandbox`** does not stop its file-writing tools, so `xv`
   does not rely on it.
 - **Refuse, never degrade.** `xv start agy` refuses when `bwrap` (Linux) or

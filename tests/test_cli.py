@@ -1,7 +1,9 @@
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -119,6 +121,33 @@ def test_start_refuses_when_pidns_unavailable(xv_no_round, data, tmp_path):
     assert proc.returncode == 2
     for want in ("Can't mount proc", "systempaths=unconfined", "XV_NO_PIDNS=1"):
         assert want in proc.stderr
+    assert not (data / "jobs").exists() or not any((data / "jobs").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("bwrap") is None, reason="only bwrap has a private /tmp")
+def test_start_refuses_tmp_itself_as_cwd(xv_no_round, data):
+    proc = xv_no_round("start", "codex", "-m", "q", "--no-pane", "--cwd", "/tmp")
+    assert proc.returncode == 2
+    assert "/tmp cannot be the job's directory" in proc.stderr
+    assert not (data / "jobs").exists() or not any((data / "jobs").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("bwrap") is None, reason="only bwrap has a private /tmp")
+def test_start_refuses_write_dir_or_its_repo_under_tmp_with_a_socket(xv_no_round, data, tmp_path):
+    if not tmp_path.is_relative_to("/tmp"):
+        pytest.skip("pytest's temporary directory is not under /tmp")
+    wt = make_worktree(tmp_path)
+    common = tmp_path / "main-wt" / ".git"
+    for sock, top, role in (
+        (wt / "s", wt, "the --write directory"),
+        (common / "s", common, "the repository of the --write directory"),
+    ):
+        os.mknod(sock, stat.S_IFSOCK | 0o600)
+        # --cwd wins over --write, and /usr is not under /tmp: only the checks on DIR and its repository can refuse
+        proc = xv_no_round("start", "codex", "-m", "q", "--no-pane", "--write", wt, "--cwd", "/usr")
+        assert proc.returncode == 2
+        assert f"{top} cannot be {role}: it holds the unix socket {sock}" in proc.stderr
+        sock.unlink()
     assert not (data / "jobs").exists() or not any((data / "jobs").iterdir())
 
 
@@ -411,7 +440,7 @@ def test_doctor_ok(xv):
 def doctor_in_process(fake_home, fakes_dir, fixture_path, monkeypatch):
     """cli._doctor("codex") against the fake codex without bwrap, so the reply check runs where no sandbox can."""
     monkeypatch.setattr(isolation, "pidns_error", lambda: None)
-    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv))
     monkeypatch.setenv("PATH", f"{fakes_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("XV_FAKE_FIXTURE", str(fixture_path("codex-done")))
     return lambda: cli._doctor("codex")[0]

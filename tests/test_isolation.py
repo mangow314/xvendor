@@ -1,7 +1,11 @@
 import os
+import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -67,33 +71,144 @@ def test_codex_argv_structure(tmp_path, monkeypatch):
     assert argv[-4:] == ["--", "codex", "exec", "hi"]
 
 
-def test_bwrap_hides_codex_daemon_dir_only_when_it_exists(tmp_path, monkeypatch, codex_daemon_root):
+def tmp_binds(argv):
+    """The bwrap args between --proc /proc and the first writable bind, as (flag, dest) pairs."""
+    head = argv[argv.index("/proc") + 1 : argv.index("--bind")]
+    out, i = [], 0
+    while i < len(head):
+        n = 3 if head[i] == "--ro-bind" else 2
+        out.append((head[i], head[i + n - 1]))
+        i += n
+    return out
+
+
+def test_tmp_is_private_and_comes_first(tmp_path, monkeypatch, tmp_root):
     fake_codex_home(tmp_path, monkeypatch)
-    d = str(codex_daemon_root / f"codex-daemon-{os.geteuid()}")
-    assert d not in wrap("codex", ["codex"], tmp_path / "t")
-    isolation.ensure_codex_daemon_dir()
+    assert tmp_binds(wrap("codex", ["codex"], tmp_path / "t"))[0] == ("--tmpfs", str(tmp_root))
+
+
+def test_cwd_under_tmp_is_put_back_readonly(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    cwd = tmp_root / "job"
+    cwd.mkdir()
+    argv = wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    # right after the tmpfs: a mask or writable bind nested in cwd has to land on top of it
+    assert tmp_binds(argv)[:2] == [("--tmpfs", str(tmp_root)), ("--ro-bind", str(cwd))]
+    assert not seq_at(argv, "--bind", str(cwd), str(cwd))
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    assert str(outside) not in wrap("codex", ["codex"], tmp_path / "t", cwd=outside)  # still part of the ro root
+
+
+def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    shared = tmp_root / "shared"
+    (shared / "xv-codex-1").mkdir(parents=True)
+    (shared / "job").mkdir()
+    for cwd in (tmp_root, shared):
+        with pytest.raises(ValueError, match="cannot be the job's directory"):
+            wrap("codex", ["codex"], shared / "xv-codex-1", cwd=cwd)
+        assert "cannot be the job's directory" in isolation.tmp_cwd_error(cwd, shared)
+    assert "cannot be the job's directory" in isolation.tmp_cwd_error(tmp_root, tmp_path / "t")  # TMPDIR elsewhere
+    assert str(shared / "job") in wrap("codex", ["codex"], shared / "xv-codex-1", cwd=shared / "job")
+    assert isolation.tmp_cwd_error(shared / "job", shared) is None
+    assert isolation.tmp_cwd_error(tmp_path, tmp_path / "t") is None  # outside /tmp nothing is put back
+
+
+def test_tmpdir_is_resolved_before_it_is_compared_and_bound(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    shared = tmp_root / "shared"
+    (shared / "xv-codex-1").mkdir(parents=True)
+    (shared / "job").mkdir()
+    link = tmp_path / "link"  # TMPDIR set to a symlink: mkdtemp returns the path through it
+    link.symlink_to(shared)
+    with pytest.raises(ValueError, match="cannot be the job's directory"):
+        wrap("codex", ["codex"], link / "xv-codex-1", cwd=shared)
+    argv = wrap("codex", ["codex"], link / "xv-codex-1", cwd=shared / "job")
+    real = str(shared / "xv-codex-1")
+    assert seq_at(argv, "--bind", real, real) and seq_at(argv, "--setenv", "TMPDIR", real)
+    assert str(link / "xv-codex-1") not in argv
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="mknod of a socket needs root outside Linux; the check is bwrap's")
+def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    cwd = tmp_root / "job"
+    (cwd / "a" / "b").mkdir(parents=True)
+    (cwd / "a" / "file").write_text("x")
+    os.symlink("/dev/null", cwd / "a" / "link")
+    os.mkfifo(cwd / "a" / "fifo")
+    assert str(cwd) in wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    # a socket inode without a listener: the sandbox some of these tests run in refuses socket(AF_UNIX)
+    os.mknod(cwd / "a" / "b" / "X0", stat.S_IFSOCK | 0o600)
+    with pytest.raises(ValueError, match=f"holds the unix socket {cwd}/a/b/X0"):
+        wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    with pytest.raises(ValueError, match="holds the unix socket"):
+        wrap("codex", ["codex"], tmp_path / "t", cwd=cwd / "a" / "b")  # the socket directory itself
+    # the same directory outside /tmp is part of the read-only root as before
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.mknod(elsewhere / "X0", stat.S_IFSOCK | 0o600)
+    assert isolation.tmp_cwd_error(elsewhere, tmp_path / "t") is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any directory")
+def test_cwd_under_tmp_with_an_unlistable_dir_is_refused(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    cwd = tmp_root / "job"
+    locked = cwd / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0o311)  # can be entered, so a socket with a known name in it could be connected to
+    try:
+        with pytest.raises(ValueError, match="could not look for unix sockets"):
+            wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_tmux_dir_masked_only_where_the_vendor_could_see_it(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    monkeypatch.delenv("TMUX_TMPDIR", raising=False)
+    default = tmp_root / f"tmux-{os.getuid()}"
+    default.mkdir()
+    assert str(default) not in wrap("codex", ["codex"], tmp_path / "t")  # gone with the rest of /tmp
+    cwd = tmp_root / "job"
+    inside = cwd / "sockets" / f"tmux-{os.getuid()}"
+    inside.mkdir(parents=True)
+    monkeypatch.setenv("TMUX_TMPDIR", str(cwd / "sockets"))
+    assert str(inside) not in wrap("codex", ["codex"], tmp_path / "t")
+    argv = wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    assert seq_at(argv, "--tmpfs", str(inside))[0] > seq_at(argv, "--ro-bind", str(cwd), str(cwd))[0]
+    elsewhere = tmp_path / "run" / f"tmux-{os.getuid()}"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "run"))
+    assert seq_at(wrap("codex", ["codex"], tmp_path / "t"), "--tmpfs", str(elsewhere))
+
+
+def test_home_socket_dirs_masked_when_they_exist(tmp_path, monkeypatch, tmp_root):
+    home, state = fake_codex_home(tmp_path, monkeypatch)
+    dirs = [
+        home / ".cache" / "com.bitwarden.desktop",
+        home / ".config" / "herdr",
+        home / ".config" / "microsoft-edge" / "NativeMessagingHosts",
+        home / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome" / "NativeMessagingHosts",
+        home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "native-messaging-hosts",
+    ]
     argv = wrap("codex", ["codex"], tmp_path / "t")
-    at = argv.index(d)
-    assert argv[at - 3 : at] == ["--perms", "0700", "--tmpfs"]
-    assert at < argv.index("--bind")  # with the other hidden socket dirs, ahead of the writable binds
-
-
-@needs_bwrap
-def test_codex_daemon_sockets_hidden_in_bwrap(tmp_path_factory, monkeypatch, codex_daemon_root):
-    home = tmp_path_factory.mktemp("home")
-    (home / ".codex" / "hooks").mkdir(parents=True)
-    (home / ".codex" / "config.toml").write_text("")
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CODEX_HOME", raising=False)
-    isolation.ensure_codex_daemon_dir()
-    d = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
-    (d / "control").write_text("x")
-    tmp = tmp_path_factory.mktemp("codextmp")
-    code = f"import os; print(os.listdir({str(d)!r}), oct(os.stat({str(d)!r}).st_mode & 0o777))"
-    proc = subprocess.run(wrap("codex", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.split() == ["[]", "0o700"]
-    assert os.listdir(d) == ["control"]
+    assert not any(str(d) in argv for d in dirs)  # nothing is created on the host to mount on
+    assert not any(d.exists() for d in dirs)
+    for d in dirs:
+        d.mkdir(parents=True)
+    a_file = home / ".config" / "vivaldi" / "NativeMessagingHosts"
+    a_file.parent.mkdir()
+    a_file.write_text("a file, not a directory")
+    (home / ".config" / "microsoft-edge" / "Default").mkdir()
+    argv = wrap("codex", ["codex"], tmp_path / "t")
+    for d in dirs:
+        at = seq_at(argv, "--tmpfs", str(d))
+        assert len(at) == 1 and at[0] < seq_at(argv, "--bind", str(state), str(state))[0]
+    assert str(a_file) not in argv
+    assert str(home / ".config" / "microsoft-edge" / "Default") not in argv
 
 
 def test_codex_without_pidns_drops_unshare_pid(tmp_path, monkeypatch):
@@ -117,8 +232,8 @@ def test_codex_refused_without_bwrap_on_linux(tmp_path, monkeypatch):
 
 
 @needs_bwrap
-def test_real_bwrap_codex_state(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_codex_state(host_dir, monkeypatch):
+    home = host_dir("home")
     state = home / ".codex"
     (state / "hooks").mkdir(parents=True)
     (state / "sessions").mkdir()
@@ -126,7 +241,7 @@ def test_real_bwrap_codex_state(tmp_path_factory, monkeypatch):
     (state / "auth.json").write_text("TOKEN")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CODEX_HOME", raising=False)
-    tmp = tmp_path_factory.mktemp("codextmp")
+    tmp = host_dir("codextmp")
     code = (
         "import os\n"
         "def w(p):\n"
@@ -144,7 +259,7 @@ def test_real_bwrap_codex_state(tmp_path_factory, monkeypatch):
 
 
 @needs_bwrap_on_path
-def test_agy_argv_structure(tmp_path, monkeypatch):
+def test_agy_argv_structure(tmp_path, monkeypatch, tmp_root):
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     (home / ".netrc").write_text("x")
@@ -161,9 +276,8 @@ def test_agy_argv_structure(tmp_path, monkeypatch):
     tmp = tmp_path / "agytmp"
     st = str(state)
     monkeypatch.setattr(isolation.os.path, "realpath", lambda p, **kw: p)
-    hide = ["--tmpfs", "/run"] if os.path.isdir("/run") else []
-    if os.path.isdir("/tmp/.X11-unix"):
-        hide += ["--tmpfs", "/tmp/.X11-unix"]
+    hide = ["--tmpfs", str(tmp_root)]
+    hide += ["--tmpfs", "/run"] if os.path.isdir("/run") else []
     assert wrap("agy", ["agy", "-p", "hi"], tmp) == [
         "bwrap",
         "--ro-bind",
@@ -212,17 +326,6 @@ def test_agy_argv_structure(tmp_path, monkeypatch):
     ]
     assert (tmp / "shadow" / "bin").is_dir()
     assert (tmp / "shadow" / "bin" / "agentapi").read_text() == (state / "bin" / "agentapi").read_text()
-
-
-@pytest.mark.usefixtures("fake_home")
-@needs_bwrap_on_path
-def test_agy_x11_tmpfs_follows_host_dir(tmp_path, monkeypatch):
-    real_isdir = os.path.isdir
-    monkeypatch.setattr(isolation.os.path, "isdir", lambda p: True if p == "/tmp/.X11-unix" else real_isdir(p))
-    argv = wrap("agy", ["agy"], tmp_path)
-    assert "/tmp/.X11-unix" in argv and argv[argv.index("/tmp/.X11-unix") - 1] == "--tmpfs"
-    monkeypatch.setattr(isolation.os.path, "isdir", lambda p: False if p == "/tmp/.X11-unix" else real_isdir(p))
-    assert "/tmp/.X11-unix" not in wrap("agy", ["agy"], tmp_path)
 
 
 @pytest.mark.usefixtures("fake_home")
@@ -367,9 +470,9 @@ def probe(path):
 
 @pytest.mark.usefixtures("fake_home")
 @needs_bwrap
-def test_real_bwrap_blocks_writes_outside(tmp_path_factory):
-    outside = tmp_path_factory.mktemp("outside")
-    tmp = tmp_path_factory.mktemp("agytmp")
+def test_real_bwrap_blocks_writes_outside(host_dir):
+    outside = host_dir("outside")
+    tmp = host_dir("agytmp")
     target = outside / "xv-probe"
     proc = subprocess.run(wrap("agy", probe(target), tmp), capture_output=True, text=True, timeout=30)
     assert proc.returncode != 0
@@ -382,8 +485,8 @@ def test_real_bwrap_blocks_writes_outside(tmp_path_factory):
 
 
 @needs_bwrap
-def test_real_bwrap_hides_secrets(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_hides_secrets(host_dir, monkeypatch):
+    home = host_dir("home")
     (home / ".ssh").mkdir()
     (home / ".ssh" / "id_test").write_text("PRIVATE")
     (home / ".netrc").write_text("machine x password p")
@@ -392,7 +495,7 @@ def test_real_bwrap_hides_secrets(tmp_path_factory, monkeypatch):
         (state / d).mkdir(parents=True, exist_ok=True)
     (state / "settings.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
-    tmp = tmp_path_factory.mktemp("agytmp")
+    tmp = host_dir("agytmp")
     # a file masked with /dev/null is mounted nodev by bwrap, so reading it fails instead of returning ""
     code = (
         f"import os; print(sorted(os.listdir({str(home / '.ssh')!r})))\n"
@@ -407,8 +510,8 @@ def test_real_bwrap_hides_secrets(tmp_path_factory, monkeypatch):
 
 
 @needs_bwrap
-def test_real_bwrap_hides_new_secrets(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_hides_new_secrets(host_dir, monkeypatch):
+    home = host_dir("home")
     files = {
         "projects/demo/.env": "SECRET=1",
         ".mozilla/firefox/p/cookies.sqlite": "c",
@@ -424,7 +527,7 @@ def test_real_bwrap_hides_new_secrets(tmp_path_factory, monkeypatch):
         (state / d).mkdir(parents=True, exist_ok=True)
     (state / "settings.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
-    tmp = tmp_path_factory.mktemp("agytmp")
+    tmp = host_dir("agytmp")
     code = (
         "import os\n"
         "def rd(p):\n"
@@ -458,27 +561,23 @@ def test_own_state_not_hidden(tmp_path):
 
 
 @needs_bwrap
-def test_real_bwrap_hides_run_and_x11(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_hides_run(host_dir, monkeypatch):
+    home = host_dir("home")
     state = home / ".gemini" / "antigravity-cli"
     for d in ("bin", "builtin"):
         (state / d).mkdir(parents=True, exist_ok=True)
     (state / "settings.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
-    tmp = tmp_path_factory.mktemp("agytmp")
-    code = (
-        "import os; print(os.listdir('/run'))\n"
-        "print(os.listdir('/tmp/.X11-unix') if os.path.isdir('/tmp/.X11-unix') else [])\n"
-        "print(len(open('/etc/resolv.conf').read()) >= 0)"
-    )
+    tmp = host_dir("agytmp")
+    code = "import os; print(os.listdir('/run'))\nprint(len(open('/etc/resolv.conf').read()) >= 0)"
     proc = subprocess.run(wrap("agy", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.splitlines() == [run_listing(), "[]", "True"]
+    assert proc.stdout.splitlines() == [run_listing(), "True"]
 
 
 @needs_bwrap
-def test_real_bwrap_gemini_narrowed(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_gemini_narrowed(host_dir, monkeypatch):
+    home = host_dir("home")
     state = home / ".gemini" / "antigravity-cli"
     (state / "bin").mkdir(parents=True)
     (state / "bin" / "agentapi").write_text("orig")
@@ -486,7 +585,7 @@ def test_real_bwrap_gemini_narrowed(tmp_path_factory, monkeypatch):
     (state / "settings.json").write_text("{}")
     (home / ".gemini" / "settings.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
-    tmp = tmp_path_factory.mktemp("agytmp")
+    tmp = host_dir("agytmp")
     targets = {
         "state": state / "brain-x",
         "config": state / "settings.json",
@@ -506,15 +605,15 @@ def test_real_bwrap_gemini_narrowed(tmp_path_factory, monkeypatch):
 
 
 @needs_bwrap
-def test_real_bwrap_agy_bin_shadow_discarded(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def test_real_bwrap_agy_bin_shadow_discarded(host_dir, monkeypatch):
+    home = host_dir("home")
     state = home / ".gemini" / "antigravity-cli"
     (state / "bin").mkdir(parents=True)
     (state / "bin" / "agentapi").write_text("orig")
     (state / "builtin").mkdir()
     (state / "settings.json").write_text("{}")
     monkeypatch.setenv("HOME", str(home))
-    tmp = tmp_path_factory.mktemp("agytmp")
+    tmp = host_dir("agytmp")
     path = str(state / "bin" / "agentapi")
     code = f"open({path!r}, 'w').write('changed')\nprint(open({path!r}).read())"
     proc = subprocess.run(wrap("agy", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
@@ -541,8 +640,8 @@ def test_agy_refused_when_protected_entry_missing(tmp_path, monkeypatch):
         wrap("agy", ["agy"], tmp_path)
 
 
-def _agy_token_home(tmp_path_factory, monkeypatch):
-    home = tmp_path_factory.mktemp("home")
+def _agy_token_home(host_dir, monkeypatch):
+    home = host_dir("home")
     (home / ".codex" / "hooks").mkdir(parents=True)
     (home / ".codex" / "config.toml").write_text("")
     state = home / ".gemini" / "antigravity-cli"
@@ -560,12 +659,12 @@ def _agy_token_home(tmp_path_factory, monkeypatch):
         "except OSError: print('DENIED')\n"
         "print(sorted(os.listdir(" + repr(str(state / "conversations")) + ")))"
     )
-    return code, tmp_path_factory.mktemp("vtmp")
+    return code, host_dir("vtmp")
 
 
 @needs_bwrap
-def test_real_bwrap_codex_cannot_read_agy_token(tmp_path_factory, monkeypatch):
-    code, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+def test_real_bwrap_codex_cannot_read_agy_token(host_dir, monkeypatch):
+    code, tmp = _agy_token_home(host_dir, monkeypatch)
     proc = subprocess.run(wrap("codex", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines()[0] in ("EMPTY", "DENIED")
@@ -573,8 +672,8 @@ def test_real_bwrap_codex_cannot_read_agy_token(tmp_path_factory, monkeypatch):
 
 
 @needs_bwrap
-def test_real_bwrap_agy_keeps_own_token(tmp_path_factory, monkeypatch):
-    code, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+def test_real_bwrap_agy_keeps_own_token(host_dir, monkeypatch):
+    code, tmp = _agy_token_home(host_dir, monkeypatch)
     proc = subprocess.run(wrap("agy", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == ["AGYTOKEN", "['c1']"]
@@ -668,6 +767,48 @@ def test_write_argv_gitdir_readonly(tmp_path, monkeypatch):
 
 
 @needs_git
+def test_write_repo_under_tmp_gets_its_git_dir_back_readonly(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    base = tmp_root / "repo"
+    base.mkdir()
+    wt, gitdir = make_worktree(base)
+    common = str(gitdir.parent.parent)
+    argv = wrap("codex", ["codex"], tmp_path / "t", wt)
+    at = seq_at(argv, "--ro-bind", common, common)
+    assert len(at) == 1 and at[0] < seq_at(argv, "--bind", str(wt), str(wt))[0]
+    assert not seq_at(argv, "--bind", common, common)
+    # nothing to put back when the job directory that came back already holds it, or when it is not under /tmp
+    assert not seq_at(wrap("codex", ["codex"], tmp_path / "t", wt, cwd=base), "--ro-bind", common, common)
+    (tmp_path / "elsewhere").mkdir()
+    wt, gitdir = make_worktree(tmp_path / "elsewhere")
+    common = str(gitdir.parent.parent)
+    assert not seq_at(wrap("codex", ["codex"], tmp_path / "t", wt), "--ro-bind", common, common)
+
+
+@needs_git
+@pytest.mark.skipif(sys.platform != "linux", reason="mknod of a socket needs root outside Linux; the check is bwrap's")
+def test_write_dir_and_its_repo_under_tmp_get_the_job_directory_checks(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    base = tmp_root / "repo"
+    base.mkdir()
+    wt, gitdir = make_worktree(base)
+    common = gitdir.parent.parent
+    elsewhere = tmp_path / "elsewhere"  # --cwd wins over --write, and here it is not under /tmp
+    elsewhere.mkdir()
+    assert str(wt) in wrap("codex", ["codex"], tmp_path / "t", wt, cwd=elsewhere)
+    for sock, top, role in (
+        (wt / "s", wt, "the --write directory"),
+        (common / "fsmonitor--daemon.ipc", common, "the repository of the --write directory"),
+    ):
+        os.mknod(sock, stat.S_IFSOCK | 0o600)
+        with pytest.raises(ValueError, match=re.escape(f"{top} cannot be {role}: it holds the unix socket {sock}")):
+            wrap("codex", ["codex"], tmp_path / "t", wt, cwd=elsewhere)
+        sock.unlink()
+    with pytest.raises(ValueError, match=re.escape(f"{wt} cannot be the --write directory")):
+        wrap("codex", ["codex"], wt / "xv-codex-1", wt, cwd=elsewhere)  # it holds xv's temporary directory
+
+
+@needs_git
 def test_linked_worktree_gitdir_ok_and_refusals(tmp_path):
     wt, gitdir = make_worktree(tmp_path)
     assert isolation.linked_worktree_gitdir(wt) == gitdir.resolve()
@@ -696,11 +837,11 @@ def test_writable_overlaps_hidden(tmp_path):
 @pytest.mark.usefixtures("fake_home")
 @needs_bwrap
 @needs_git
-def test_real_bwrap_write_dir_only(tmp_path_factory):
-    base = tmp_path_factory.mktemp("repo")
+def test_real_bwrap_write_dir_only(host_dir):
+    base = host_dir("repo")
     work, _ = make_worktree(base)
-    outside = tmp_path_factory.mktemp("outside")
-    tmp = tmp_path_factory.mktemp("agytmp")
+    outside = host_dir("outside")
+    tmp = host_dir("agytmp")
     proc = subprocess.run(wrap("agy", probe(work / "xv-probe"), tmp, work), capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert (work / "xv-probe").read_text() == "x"
@@ -713,11 +854,11 @@ def test_real_bwrap_write_dir_only(tmp_path_factory):
 
 @needs_bwrap
 @needs_git
-def test_real_bwrap_worktree_status_ok_commit_denied(tmp_path_factory, monkeypatch):
-    base = tmp_path_factory.mktemp("repo")
+def test_real_bwrap_worktree_status_ok_commit_denied(host_dir, monkeypatch):
+    base = host_dir("repo")
     wt, _ = make_worktree(base)
     main = base / "main"
-    _, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
     g = "git -c safe.directory='*'"
     script = (
         f"cd {base}\n"
@@ -747,10 +888,10 @@ def test_real_bwrap_worktree_status_ok_commit_denied(tmp_path_factory, monkeypat
 
 @needs_bwrap
 @needs_git
-def test_real_bwrap_worktree_pointers_readonly(tmp_path_factory, monkeypatch):
-    base = tmp_path_factory.mktemp("repo")
+def test_real_bwrap_worktree_pointers_readonly(host_dir, monkeypatch):
+    base = host_dir("repo")
     wt, gitdir = make_worktree(base)
-    _, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
     pointer = (wt / ".git").read_text()
     commondir = (gitdir / "commondir").read_text()
     script = (
@@ -768,8 +909,8 @@ def test_real_bwrap_worktree_pointers_readonly(tmp_path_factory, monkeypatch):
 
 @needs_bwrap
 @needs_git
-def test_real_bwrap_write_dir_keeps_env_hidden(tmp_path_factory, monkeypatch):
-    _, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+def test_real_bwrap_write_dir_keeps_env_hidden(host_dir, monkeypatch):
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
     home = Path(os.environ["HOME"])
     (home / "projects").mkdir()
     repo = home / "projects" / "demo"
@@ -786,10 +927,10 @@ def test_real_bwrap_write_dir_keeps_env_hidden(tmp_path_factory, monkeypatch):
 
 @needs_bwrap
 @needs_git
-def test_real_bwrap_gitdir_readonly_status_ok(tmp_path_factory, monkeypatch):
-    base = tmp_path_factory.mktemp("repo")
+def test_real_bwrap_gitdir_readonly_status_ok(host_dir, monkeypatch):
+    base = host_dir("repo")
     wt, gitdir = make_worktree(base)
-    _, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
     g = "git -c safe.directory='*'"
     script = (
         f"cd {base}\n"
@@ -957,10 +1098,10 @@ def test_linked_worktree_rejects_dotdot_after_component(tmp_path):
 
 @needs_bwrap
 @needs_git
-def test_real_bwrap_unshare_pid_kills_stragglers(tmp_path_factory, monkeypatch):
-    base = tmp_path_factory.mktemp("repo")
+def test_real_bwrap_unshare_pid_kills_stragglers(host_dir, monkeypatch):
+    base = host_dir("repo")
     wt, _ = make_worktree(base)
-    _, tmp = _agy_token_home(tmp_path_factory, monkeypatch)
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
     script = f"setsid -f sh -c 'sleep 1; echo late > {wt}/late.txt' >/dev/null 2>&1; exit 0"
     argv = wrap("agy", ["sh", "-c", script], tmp, wt)
     subprocess.run(argv, capture_output=True, text=True, timeout=30)
@@ -1011,25 +1152,139 @@ def test_nested_git_marks_unreadable(tmp_path):
     assert str(wt / "ok" / ".git") in found
 
 
-def test_ensure_codex_daemon_dir_creates_private_dir(codex_daemon_root):
-    isolation.ensure_codex_daemon_dir()
-    made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
-    assert made.is_dir()
-    # codex returns PermissionDenied for any other mode (codex-rs/uds/src/daemon_directory.rs:31-36, 0.177.1)
-    assert made.stat().st_mode & 0o777 == 0o700
+def listening_socket(path: Path) -> socket.socket:
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(path))
+    s.listen()
+    return s
 
 
-def test_ensure_codex_daemon_dir_leaves_existing_entry_alone(codex_daemon_root):
-    made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
-    made.mkdir(mode=0o755)
-    made.chmod(0o755)
-    (made / "sock").write_text("x")
-    isolation.ensure_codex_daemon_dir()
-    assert made.stat().st_mode & 0o777 == 0o755
-    assert (made / "sock").read_text() == "x"
+# what the vendor finds at path: "connected", or why it could not connect
+CONNECT = (
+    "import socket\n"
+    "def connect(path):\n"
+    "    s = socket.socket(socket.AF_UNIX)\n"
+    "    try: s.connect(path); return 'connected'\n"
+    "    except OSError as e: return type(e).__name__\n"
+)
 
 
-def test_ensure_codex_daemon_dir_refuses_when_it_cannot_create(codex_daemon_root, monkeypatch):
-    monkeypatch.setattr(isolation, "CODEX_DAEMON_ROOT", str(codex_daemon_root / "missing"))
-    with pytest.raises(UnsupportedPlatform, match="codex-daemon-"):
-        isolation.ensure_codex_daemon_dir()
+@needs_bwrap
+def test_real_bwrap_tmp_is_private(host_dir, monkeypatch):
+    _agy_token_home(host_dir, monkeypatch)
+    host = Path(tempfile.mkdtemp(prefix="xv-test-", dir="/tmp"))
+    tmp = Path(tempfile.mkdtemp(prefix="xv-test-tmp-", dir="/tmp"))
+    daemon = f"/tmp/codex-daemon-probe-{os.getpid()}"
+    listener = listening_socket(host / "s.sock")
+    try:
+        code = CONNECT + (
+            "import os\n"
+            f"print(connect({str(host / 's.sock')!r}))\n"
+            "print(sorted(os.listdir('/tmp')))\n"
+            # what codex's sandbox does before every shell command (codex-rs/uds/src/daemon_directory.rs:21-37)
+            f"os.mkdir({daemon!r}, 0o700); st = os.lstat({daemon!r})\n"
+            "print(oct(st.st_mode & 0o777), st.st_uid == os.geteuid())\n"
+            f"open({str(tmp / 'kept')!r}, 'w').write('x')\n"
+        )
+        proc = subprocess.run(
+            wrap("agy", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30
+        )
+        assert proc.returncode == 0, proc.stderr
+        # of the host's /tmp only the round's tmpdir is there
+        assert proc.stdout.splitlines() == ["FileNotFoundError", str([tmp.name]), "0o700 True"]
+        assert not os.path.exists(daemon)  # made in the private tmpfs, not on the host
+        assert (tmp / "kept").read_text() == "x"
+        # control: the same probe outside bwrap does connect
+        probe = [sys.executable, "-c", CONNECT + f"print(connect({str(host / 's.sock')!r}))"]
+        assert subprocess.run(probe, capture_output=True, text=True).stdout.split() == ["connected"]
+    finally:
+        listener.close()
+        shutil.rmtree(host, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest.mark.usefixtures("fake_home")
+@needs_bwrap
+def test_real_bwrap_cwd_under_tmp_readonly_siblings_gone(host_dir):
+    base = Path(tempfile.mkdtemp(prefix="xv-test-", dir="/tmp"))
+    try:
+        cwd, sibling = base / "job", base / "other-session"
+        cwd.mkdir()
+        sibling.mkdir()
+        (cwd / "evidence.log").write_text("E")
+        (sibling / "secret.txt").write_text("S")
+        code = (
+            "import os\n"
+            "print(os.getcwd(), open('evidence.log').read())\n"
+            f"print(sorted(os.listdir({str(base)!r})))\n"
+            "try: open('new', 'w'); print('wrote')\n"
+            "except OSError: print('denied')\n"
+        )
+        argv = wrap("agy", [sys.executable, "-c", code], host_dir("agytmp"), cwd=cwd)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=cwd)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.splitlines() == [f"{cwd} E", "['job']", "denied"]
+        assert not (cwd / "new").exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@needs_bwrap
+def test_real_bwrap_hides_home_socket_dirs(host_dir, monkeypatch):
+    home = host_dir("home")
+    state = home / ".gemini" / "antigravity-cli"
+    for d in ("bin", "builtin"):
+        (state / d).mkdir(parents=True)
+    (state / "settings.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    dirs = [
+        home / ".cache" / "com.bitwarden.desktop",
+        home / ".config" / "herdr",
+        home / ".config" / "microsoft-edge" / "NativeMessagingHosts",
+    ]
+    listeners = []
+    try:
+        for d in dirs:
+            d.mkdir(parents=True)
+            listeners.append(listening_socket(d / "s.sock"))
+        (home / ".config" / "microsoft-edge" / "Preferences").write_text("{}")
+        code = CONNECT + (
+            "import os\n"
+            f"for d in {[str(d) for d in dirs]!r}: print(os.listdir(d), connect(d + '/s.sock'))\n"
+            f"print(sorted(os.listdir({str(home / '.config' / 'microsoft-edge')!r})))\n"
+        )
+        argv = wrap("agy", [sys.executable, "-c", code], host_dir("agytmp"))
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.splitlines() == ["[] FileNotFoundError"] * 3 + ["['NativeMessagingHosts', 'Preferences']"]
+        assert all((d / "s.sock").exists() for d in dirs)  # host copies untouched
+    finally:
+        for s in listeners:
+            s.close()
+
+
+@needs_bwrap
+@needs_git
+def test_real_bwrap_worktree_under_tmp_keeps_git_readonly(host_dir, monkeypatch):
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
+    base = Path(tempfile.mkdtemp(prefix="xv-test-", dir="/tmp"))
+    try:
+        wt, gitdir = make_worktree(base)
+        script = (
+            "echo hi > hello.txt; echo write=$?\n"
+            "git -c safe.directory='*' status --porcelain; echo status=$?\n"
+            f"touch {gitdir}/xv-index-probe 2>/dev/null; echo probe=$?\n"
+            f"ls {base}\n"
+        )
+        argv = wrap("agy", ["sh", "-c", script], tmp, wt, cwd=wt)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=wt)
+        assert proc.stdout.splitlines() == ["write=0", "?? hello.txt", "status=0", "probe=1", "main", "wt"], proc.stderr
+        assert not (gitdir / "xv-index-probe").exists()
+        # of the repository only its .git came back: the checkout next to it did not
+        code = f"import os; print(os.listdir({str(base / 'main')!r}))"
+        proc = subprocess.run(
+            wrap("agy", [sys.executable, "-c", code], tmp, wt, cwd=wt), capture_output=True, text=True, timeout=30
+        )
+        assert proc.stdout.strip() == "['.git']", proc.stderr
+    finally:
+        shutil.rmtree(base, ignore_errors=True)

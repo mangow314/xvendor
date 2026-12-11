@@ -131,7 +131,7 @@ def read_request(args) -> str:
 
 def cmd_start(store: JobStore, args) -> int:
     req = read_request(args)
-    writable = None
+    writable = common = None
     if args.write is not None:
         if not Path(args.write).is_dir():
             raise Fail(f"--write does not exist: {args.write}")
@@ -139,7 +139,7 @@ def cmd_start(store: JobStore, args) -> int:
         if hit := isolation.writable_overlaps_hidden(Path.home(), writable, isolation.state_dir(args.vendor)):
             raise Fail(f"--write refuses {writable}: it is under {hit}, which xv hides from the vendor")
         try:
-            isolation.linked_worktree_gitdir(Path(args.write), isolation.state_dir(args.vendor))
+            common = isolation.linked_worktree_gitdir(Path(args.write), isolation.state_dir(args.vendor)).parent.parent
         except ValueError as e:
             raise Fail(str(e)) from None
         try:
@@ -158,6 +158,13 @@ def cmd_start(store: JobStore, args) -> int:
         isolation.check(args.vendor)
     except isolation.UnsupportedPlatform as e:
         raise Fail(str(e)) from None
+    if sys.platform == "linux":
+        put_back = [(cwd.resolve(), "the job's directory")]
+        if writable is not None and common is not None:
+            put_back += [(writable, "the --write directory"), (common, "the repository of the --write directory")]
+        for path, role in put_back:
+            if why := isolation.tmp_cwd_error(path, Path(tempfile.gettempdir()).resolve(), role):
+                raise Fail(why)
     pidns = os.environ.get("XV_NO_PIDNS") != "1"
     if not pidns and writable is not None:
         raise Fail(

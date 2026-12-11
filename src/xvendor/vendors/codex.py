@@ -33,7 +33,7 @@ class CodexVendor:
         sandbox = "workspace-write" if mode == "write" else "read-only"
         # -p must precede exec: `codex exec resume -p` is rejected (2026-10-10)
         pf = ["-p", profile] if profile else []
-        # codex's own bwrap makes <root>/.git read-only for every writable root; /tmp and TMPDIR are read-only under xv so the mount point cannot be created (2026-10-14)
+        # codex's own bwrap makes <root>/.git read-only for every writable root; /tmp and TMPDIR were read-only under xv, so the mount point could not be created (2026-10-14). /tmp is a private tmpfs since; not re-measured without these flags
         roots = (
             [
                 "-c",

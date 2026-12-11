@@ -140,13 +140,14 @@ def test_pane_round_hides_what_the_callers_env_names(server, store, tmp_path, ho
     monkeypatch.setenv("XV_HIDE_DIRS", str(hidden))
     monkeypatch.setenv("XAUTHORITY", str(cookie))
     monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
-    look = f"ls -A {hidden} | wc -l; stat -c %F {cookie}; echo [$XAUTHORITY]"
+    # test(1), not stat(1): stat's file type names follow the locale
+    look = f"ls -A {hidden} | wc -l; test -c {cookie} && test ! -s {cookie} && echo masked; echo [$XAUTHORITY]"
     job = store.create("codex", str(tmp_path), 60, False, None, f'Run: sh -c "{look}"')
     panes.launch(store, job, 1)
     wait_done(store, job)
     assert store.meta(job)["status"] == "done", (store.round_dir(job, 1) / "stderr.log").read_text()
     seen = (store.round_dir(job, 1) / "response.md").read_text().split("\n")
-    assert seen[:3] == ["0", "character special file", "[]"]
+    assert seen[:3] == ["0", "masked", "[]"]
     assert (hidden / "ctl").read_text() == "x" and cookie.read_text() == "COOKIE"  # host copies untouched
 
 

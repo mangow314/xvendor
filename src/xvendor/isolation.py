@@ -51,6 +51,8 @@ SECRET_PATHS = (
     # Claude Code account state and conversation transcripts
     ".claude.json",
     ".claude/projects",
+    # the X11 cookie: with it a program can reach the display (keystrokes, screen); see also _xauthority
+    ".Xauthority",
     # codex conversation transcripts and prompt history
     ".codex/sessions",
     ".codex/history.jsonl",
@@ -95,6 +97,10 @@ SOCKET_DIRS = (
     ".var/app/*/config/*/NativeMessagingHosts",
     ".var/app/*/.mozilla/native-messaging-hosts",
 )
+
+# Directories of this machine that xv cannot know about (a daemon's control socket in a project directory): the
+# user lists them here, absolute paths with os.pathsep between them, and _bwrap hides each one that exists.
+HIDE_DIRS_ENV = "XV_HIDE_DIRS"
 
 # Only the system copy: a sandbox-exec earlier on PATH could be anything.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -156,14 +162,39 @@ def _secret_items(home: Path, own_state: Path | None) -> list[tuple[Path, list[s
     paths = [home / rel for rel in SECRET_PATHS]
     for pattern in SECRET_GLOBS:
         paths += [p for p in home.glob(pattern) if p.is_file()]
-    for p in paths:
-        p = p.resolve()  # a symlinked dir must mask the real path the vendor can also reach
+    if (xauth := _xauthority()) is not None:
+        paths.append(xauth)
+    # a symlinked dir must mask the real path the vendor can also reach; $XAUTHORITY often names ~/.Xauthority again
+    for p in dict.fromkeys(p.resolve() for p in paths):
         if own_state is not None and p.is_relative_to(own_state):
             continue
         if p.is_dir():
             out.append((p, ["--tmpfs", str(p)]))
         elif p.is_file():
             out.append((p, ["--ro-bind", "/dev/null", str(p)]))
+    return out
+
+
+def _xauthority() -> Path | None:
+    """The file $XAUTHORITY names, resolved, or None: where a session keeps the X11 cookie when not in ~/.Xauthority."""
+    raw = os.environ.get("XAUTHORITY")
+    return Path(raw).resolve() if raw and Path(raw).is_file() else None
+
+
+def _user_hide_dirs() -> list[Path]:
+    """The directories $XV_HIDE_DIRS lists that exist, resolved. Raises ValueError for an entry that is not an
+    absolute path or that exists and is not a directory: skipping it would leave in view what the user meant to hide."""
+    out: list[Path] = []
+    for raw in os.environ.get(HIDE_DIRS_ENV, "").split(os.pathsep):
+        if not raw:
+            continue
+        if not os.path.isabs(raw):
+            raise ValueError(f"{HIDE_DIRS_ENV}: {raw!r} is not an absolute path")
+        p = Path(raw).resolve()
+        if p.is_dir():
+            out.append(p)
+        elif p.exists():
+            raise ValueError(f"{HIDE_DIRS_ENV}: {raw} is not a directory; list the directory that holds it")
     return out
 
 
@@ -454,7 +485,10 @@ def _bwrap(
     # reads can leave with the conversation: blank out credentials. Placed before the --bind entries below.
     # secrets that sit inside the writable dir (a worktree under ~/projects/<x>/) are masked after the --bind below
     hide_after = []
+    xauth = _xauthority()
     for path, args in _secret_items(Path.home(), own_state):
+        if path == xauth and (path.is_relative_to("/run") or not in_view(str(path))):
+            continue  # gone with /run or the private /tmp already; a bind here would only put its name back
         if writable is not None and path.is_relative_to(writable):
             hide_after += args
         else:
@@ -499,6 +533,20 @@ def _bwrap(
             write += ["--ro-bind", str(common), str(common)]  # git in DIR reads the repository through it
         write += ["--bind", str(writable), str(writable), "--ro-bind", str(writable / ".git"), str(writable / ".git")]
         write += hide_after
+    # The user's own list goes last, on top of every bind above, so that none of them brings a listed directory
+    # back. A listed directory that holds something the job cannot run without is refused instead.
+    user_hide = []
+    needed = (
+        (state, "the vendor's state directory"),
+        (tmpdir, "xv's temporary directory"),
+        (cwd, "the job's directory"),
+        (writable, "the --write directory"),
+    )
+    for d in _user_hide_dirs():
+        for path, role in needed:
+            if path is not None and path.resolve().is_relative_to(d):
+                raise ValueError(f"{HIDE_DIRS_ENV}: {d} would hide {path}, {role}")
+        user_hide += ["--tmpfs", str(d)]
     return [
         "bwrap",
         "--ro-bind",
@@ -517,6 +565,7 @@ def _bwrap(
         "--bind",
         tmp,
         tmp,
+        *user_hide,
         "--setenv",
         "TMPDIR",
         tmp,

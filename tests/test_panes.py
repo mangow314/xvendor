@@ -115,11 +115,39 @@ def test_pane_gets_caller_env(store, tmp_path, monkeypatch):
     monkeypatch.setenv("TMUX_PANE", "%0")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
     monkeypatch.setenv("SOME_TOKEN", "hunter2")
+    monkeypatch.setenv("XV_HIDE_DIRS", "/a:/b")
+    monkeypatch.setenv("XAUTHORITY", "/x/cookie")
     panes.launch(store, new_job(store, tmp_path), 1)
     split = next(a for a in calls if a[0] == "split-window")
     passed = [split[i + 1] for i, a in enumerate(split) if a == "-e"]
     assert "HTTPS_PROXY=http://proxy.test:3128" in passed
     assert not any(e.startswith(("SOME_TOKEN=", "TMUX=", "TMUX_PANE=")) for e in passed)
+    # what the round hides comes from the caller's environment, not the tmux server's
+    assert "XV_HIDE_DIRS=/a:/b" in passed
+    assert passed.count("XAUTHORITY=/x/cookie") == 1
+    monkeypatch.delenv("XAUTHORITY")
+    calls.clear()
+    panes.launch(store, new_job(store, tmp_path), 1)
+    assert not any(a.startswith("XAUTHORITY=") for a in next(a for a in calls if a[0] == "split-window"))
+
+
+def test_pane_round_hides_what_the_callers_env_names(server, store, tmp_path, host_dir, monkeypatch):
+    hidden = host_dir("hidden")
+    (hidden / "ctl").write_text("x")
+    cookie = host_dir("x") / "cookie"
+    cookie.write_text("COOKIE")
+    # set after the tmux server started: only -e can bring them to the pane
+    monkeypatch.setenv("XV_HIDE_DIRS", str(hidden))
+    monkeypatch.setenv("XAUTHORITY", str(cookie))
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    look = f"ls -A {hidden} | wc -l; stat -c %F {cookie}; echo [$XAUTHORITY]"
+    job = store.create("codex", str(tmp_path), 60, False, None, f'Run: sh -c "{look}"')
+    panes.launch(store, job, 1)
+    wait_done(store, job)
+    assert store.meta(job)["status"] == "done", (store.round_dir(job, 1) / "stderr.log").read_text()
+    seen = (store.round_dir(job, 1) / "response.md").read_text().split("\n")
+    assert seen[:3] == ["0", "character special file", "[]"]
+    assert (hidden / "ctl").read_text() == "x" and cookie.read_text() == "COOKIE"  # host copies untouched
 
 
 def test_respawn_reuses_pane(server, store, tmp_path):

@@ -257,7 +257,24 @@ bubblewrap (`bwrap`) layout:
   `~/.var/app/*/.mozilla/native-messaging-hosts` (the Bitwarden desktop app
   listens in its own folder and in each browser's native-messaging folder;
   the list is `SOCKET_DIRS` in `src/xvendor/isolation.py`). A socket that
-  another program keeps elsewhere under your home directory is not covered.
+  another program keeps elsewhere is not covered unless you list its
+  directory yourself, in `XV_HIDE_DIRS`: absolute paths of directories with
+  `:` between them, for example
+  `export XV_HIDE_DIRS="$HOME/srv/somedaemon/run:/var/lib/other/ctl"`.
+  Each listed directory that exists becomes an empty in-memory folder
+  inside the sandbox, on top of everything else (also when it lies inside
+  the `--write` directory or the vendor's state directory); one that does
+  not exist is skipped. The round fails with a message that starts with
+  `XV_HIDE_DIRS:` when an entry is not an absolute path, when it names
+  something that is not a directory (list the directory that holds the
+  socket, not the socket), or when it would hide the job's directory, the
+  `--write` directory, the vendor's state directory or the round's
+  temporary directory. `xv` reads the variable from the environment of the
+  `xv start`, `xv ask` or `xv doctor` that starts the round, so set it
+  everywhere you call `xv` from (your shell profile, and the environment of
+  any agent that calls `xv` for you): a caller without it hides nothing
+  extra, and nothing warns you. Linux only; on macOS the Seatbelt profile
+  already denies unix sockets outside the writable directories.
   Abstract unix sockets (a name in the network namespace, no file) are not
   covered either: the vendor needs the network, so the sandbox shares the
   host's network namespace, and hiding paths does nothing to them. An X
@@ -273,7 +290,9 @@ bubblewrap (`bwrap`) layout:
   `~/.config/chromium`, `~/.config/BraveSoftware`, `~/.config/Bitwarden CLI`,
   `~/.config/gcloud`, `~/.docker/config.json`, `~/.password-store`,
   `~/.claude.json`, `~/.claude/projects`, `~/.codex/sessions`,
-  `~/.codex/history.jsonl`, on macOS the Chrome, Chromium, Brave, Firefox
+  `~/.codex/history.jsonl`, `~/.Xauthority` and the file `$XAUTHORITY` names
+  when that is set (the X11 cookie, which lets a program use your display;
+  a file under `/run` or `/tmp` is already gone with those), on macOS the Chrome, Chromium, Brave, Firefox
   and Bitwarden CLI folders under `~/Library/Application Support` and
   `~/Library/Cookies`, plus per-project `.env` files:
   `~/projects/*/.env`, `~/projects/*/.env.*`, `~/projects/*/*/.env` and

@@ -254,6 +254,11 @@ bubblewrap (`bwrap`) layout:
   listens in its own folder and in each browser's native-messaging folder;
   the list is `SOCKET_DIRS` in `src/xvendor/isolation.py`). A socket that
   another program keeps elsewhere under your home directory is not covered.
+  Abstract unix sockets (a name in the network namespace, no file) are not
+  covered either: the vendor needs the network, so the sandbox shares the
+  host's network namespace, and hiding paths does nothing to them. An X
+  server that also listens on the abstract name `@/tmp/.X11-unix/X0` stays
+  reachable that way.
 - **Credentials blanked out** (directories become empty folders, files become
   empty files) under your home directory: `~/.ssh`, `~/.aws`, `~/.gnupg`,
   `~/.config/gh`, `~/.kube`, `~/.git-credentials`, `~/.npmrc`, `~/.pgpass`,

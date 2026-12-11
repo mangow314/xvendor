@@ -72,6 +72,20 @@ def test_codex_done(store, tmp_path, env, fixture_path):
     assert (rd / "response.md").read_text(encoding="utf-8").startswith("### Data directory paths")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="codex is only wrapped in bwrap on Linux")
+def test_codex_round_creates_daemon_dir(store, tmp_path, env, fixture_path, codex_daemon_root):
+    job = new_job(store, tmp_path)
+    runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done")))
+    assert (codex_daemon_root / f"codex-daemon-{os.geteuid()}").is_dir()
+
+
+def test_agy_round_creates_no_daemon_dir(store, tmp_path, env, fixture_path, codex_daemon_root, monkeypatch):
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+    job = new_job(store, tmp_path, vendor="agy")
+    runner.run_round(store, job, 1, AgyVendor(), popen_env=env(fixture_path("agy-done")))
+    assert list(codex_daemon_root.iterdir()) == []
+
+
 def test_argv_reaches_cli(store, tmp_path, env, fixture_path, monkeypatch):
     # the fake writes argv.json outside the sandbox's writable dirs, so check argv without bwrap
     monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))

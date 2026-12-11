@@ -76,6 +76,12 @@ STATE_SHADOW = ("bin",)
 CODEX_STATE_READONLY = ("config.toml", "AGENTS.md", "hooks", "rules", "skills", "plugins", "agents")
 CODEX_STATE_REQUIRED = ("config.toml", "hooks")
 
+# codex's sandbox creates <this>/codex-daemon-<uid> (mode 0700, its app-server socket directory; a fixed path,
+# whatever TMPDIR says) before every shell command, and accepts one that already exists. /tmp is read-only inside
+# _bwrap and emptied at boot, so until a codex outside xv had made the directory every command of a job failed with
+# "error building bubblewrap command: Read-only file system (os error 30)" (codex 0.171.0 to 0.177.1, 2026-12-11).
+CODEX_DAEMON_ROOT = "/tmp"
+
 # Only the system copy: a sandbox-exec earlier on PATH could be anything.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -179,6 +185,21 @@ def state_dir(vendor: str) -> Path:
     if vendor == "codex":
         return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def ensure_codex_daemon_dir() -> None:
+    """Create codex's app-server socket directory on the host when it is missing (see CODEX_DAEMON_ROOT). An entry
+    that is already there is left as it is. codex lstats the path after its own mkdir and returns PermissionDenied
+    unless it is a directory (a symlink is not), owned by the effective uid, with mode exactly 0700:
+    codex-rs/uds/src/daemon_directory.rs:28-37, identical in 0.171.0, 0.173.0 and 0.177.1 (read in the source, not
+    exercised against a real codex)."""
+    path = Path(os.path.realpath(CODEX_DAEMON_ROOT)) / f"codex-daemon-{os.geteuid()}"
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise UnsupportedPlatform(f"cannot create {path}, which codex's sandbox needs to run any command: {e}") from e
 
 
 def wrap(vendor: str, argv: list[str], tmpdir: Path, writable: Path | None = None, pidns: bool = True) -> list[str]:

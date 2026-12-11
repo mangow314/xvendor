@@ -45,7 +45,7 @@ xv stop  <job-id>                        # kills the current round (the session 
 xv list [--all]                          # running jobs and jobs from the last 3 days, with vendor, round, status and seconds (--all: every job)
 xv close <job-id>                        # closes the job's pane (run once per job when done)
 xv watch <job-id>                        # follows the current round from any terminal (for the user)
-xv doctor [codex] [agy]                  # one tiny real round per vendor; rc 0 = all can run a job now, else FAIL + why
+xv doctor [codex] [agy]                  # one tiny real round per vendor that must run a shell command; rc 0 = all can, else FAIL + why
 ```
 
 Run `xv doctor` after a job fails without a clear reason, or after the environment changed (node version, PATH, a vendor CLI reinstalled or logged out), not before every job: each run spends one real request per vendor, and agy's quota is the scarce one. Drop a FAIL vendor from research work; for a review round, fix it or stop, since the round's evidence depends on which vendor ran.

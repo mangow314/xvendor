@@ -7,11 +7,15 @@ Env:
   XV_FAKE_DELAY     seconds to sleep before each line (default 0)
   XV_FAKE_ARGV_OUT  if set, write sys.argv[1:] as JSON to this file
   XV_FAKE_ENV_OUT   if set, write the environment (one NAME=value per line) to this file
+  XV_FAKE_RUN_PROMPT  if set, run the shell command that ends the prompt (after its last ": ") and print a
+                    codex round whose answer is that command's output, instead of the fixture
 SIGTERM exits with rc 143.
 """
 import json
 import os
+import shlex
 import signal
+import subprocess
 import sys
 import time
 
@@ -26,7 +30,15 @@ if out := os.environ.get("XV_FAKE_ENV_OUT"):
         f.writelines(f"{k}={v}\n" for k, v in os.environ.items())
 
 delay = float(os.environ.get("XV_FAKE_DELAY", "0"))
-if fixture := os.environ.get("XV_FAKE_FIXTURE"):
+if os.environ.get("XV_FAKE_RUN_PROMPT"):
+    ran = subprocess.run(shlex.split(sys.argv[-1].rsplit(": ", 1)[1]), capture_output=True, text=True)
+    for event in (
+        {"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000001"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ran.stdout + ran.stderr}},
+        {"type": "turn.completed"},
+    ):
+        print(json.dumps(event), flush=True)
+elif fixture := os.environ.get("XV_FAKE_FIXTURE"):
     with open(fixture, encoding="utf-8") as f:
         for line in f:
             time.sleep(delay)

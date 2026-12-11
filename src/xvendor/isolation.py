@@ -7,6 +7,7 @@
 # Linux: on macOS its own -s read-only is itself a Seatbelt sandbox, and Seatbelt cannot be applied twice.
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -203,10 +204,22 @@ def state_dir(vendor: str) -> Path:
 def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
     """Why _bwrap will not put cwd (already resolved) back into its private /tmp, or None. tmpdir is xv's temporary
     directory for the round, or the directory it will be made in."""
-    if cwd == Path(TMP) or (cwd.is_relative_to(TMP) and tmpdir.is_relative_to(cwd)):
+    if not cwd.is_relative_to(TMP):
+        return None
+    if cwd == Path(TMP) or tmpdir.is_relative_to(cwd):
         return (
             f"{cwd} cannot be the job's directory: {TMP} is private inside the sandbox, and xv puts one job directory "
             f"back into it, not {TMP} itself or a directory that holds everyone's temporary files; use a subdirectory"
+        )
+    # a socket directory of the host (X11, tmux, a codex app-server) must not come back as the job's directory
+    try:
+        sockets = sorted(e.name for e in os.scandir(cwd) if stat.S_ISSOCK(e.stat(follow_symlinks=False).st_mode))
+    except OSError as e:
+        return f"{cwd} cannot be the job's directory: {e}"
+    if sockets:
+        return (
+            f"{cwd} cannot be the job's directory: it holds the unix socket {sockets[0]}, which the vendor could "
+            f"connect to once xv puts the directory back into the sandbox's private {TMP}"
         )
     return None
 

@@ -1,6 +1,7 @@
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,23 @@ def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, t
     assert str(shared / "job") in wrap("codex", ["codex"], shared / "xv-codex-1", cwd=shared / "job")
     assert isolation.tmp_cwd_error(shared / "job", shared) is None
     assert isolation.tmp_cwd_error(tmp_path, tmp_path / "t") is None  # outside /tmp nothing is put back
+
+
+def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    cwd = tmp_root / "x11"
+    (cwd / "deeper").mkdir(parents=True)
+    # socket inodes without a listener: the sandbox some of these tests run in refuses socket(AF_UNIX)
+    os.mknod(cwd / "deeper" / "s", stat.S_IFSOCK | 0o600)
+    assert str(cwd) in wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)  # only the top level is looked at
+    os.mknod(cwd / "X0", stat.S_IFSOCK | 0o600)
+    with pytest.raises(ValueError, match="holds the unix socket X0"):
+        wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    # the same directory outside /tmp is part of the read-only root as before
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.mknod(elsewhere / "X0", stat.S_IFSOCK | 0o600)
+    assert isolation.tmp_cwd_error(elsewhere, tmp_path / "t") is None
 
 
 def test_tmux_dir_masked_only_where_the_vendor_could_see_it(tmp_path, monkeypatch, tmp_root):

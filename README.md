@@ -228,7 +228,10 @@ bubblewrap (`bwrap`) layout:
   vendor; `--file` is unaffected, because `xv` reads that file itself.
   `xv start` refuses a job directory that is `/tmp` itself or that holds
   the directory `xv` makes its temp directories in (`$TMPDIR`): putting it
-  back would put back everything else in it.
+  back would put back everything else in it. It also refuses a job directory
+  under `/tmp` with a unix socket directly inside it (a socket directory
+  such as `/tmp/.X11-unix`). A socket deeper inside the job directory is not
+  looked for and comes back with the directory.
   codex's sandbox creates `/tmp/codex-daemon-<uid>` before every shell
   command, and in the private `/tmp` it can. (While `/tmp` was the host's,
   read-only, every command failed with `error building bubblewrap command:

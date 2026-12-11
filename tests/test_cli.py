@@ -422,6 +422,14 @@ def test_doctor_passes_when_the_command_ran(doctor_in_process, monkeypatch):
     assert doctor_in_process() is None
 
 
+def test_doctor_does_not_accept_a_bare_number(doctor_in_process, monkeypatch):
+    # replies that report a failure carry numbers of their own ("os error 30")
+    inode_only = f"{sys.executable} -c \"import os; print(os.stat('{cli.DOCTOR_PROBE}').st_ino)\""
+    monkeypatch.setattr(cli, "DOCTOR_PROMPT", f"Run: {inode_only}")
+    monkeypatch.setenv("XV_FAKE_RUN_PROMPT", "1")
+    assert doctor_in_process().startswith("the round finished but the shell command did not run")
+
+
 def test_doctor_fails_when_the_round_is_done_but_no_command_ran(doctor_in_process):
     problem = doctor_in_process()
     assert problem.startswith("the round finished but the shell command did not run")

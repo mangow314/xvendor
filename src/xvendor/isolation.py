@@ -76,11 +76,24 @@ STATE_SHADOW = ("bin",)
 CODEX_STATE_READONLY = ("config.toml", "AGENTS.md", "hooks", "rules", "skills", "plugins", "agents")
 CODEX_STATE_REQUIRED = ("config.toml", "hooks")
 
-# codex's sandbox creates <this>/codex-daemon-<uid> (mode 0700, its app-server socket directory; a fixed path,
-# whatever TMPDIR says) before every shell command, and accepts one that already exists. /tmp is read-only inside
-# _bwrap and emptied at boot, so until a codex outside xv had made the directory every command of a job failed with
-# "error building bubblewrap command: Read-only file system (os error 30)" (codex 0.171.0 to 0.177.1, 2026-12-11).
-CODEX_DAEMON_ROOT = "/tmp"
+# Inside _bwrap this is a private, empty, writable tmpfs: programs on the host keep listening sockets all over the
+# real one (X11, tmux, a codex app-server, Claude Code, Chromium's SingletonSocket), and a read-only mount does not
+# stop connect(). codex's sandbox also has to create <this>/codex-daemon-<uid> (a fixed path, whatever TMPDIR says)
+# before every shell command: while /tmp was the host's, read-only, every command of a job failed with "error
+# building bubblewrap command: Read-only file system (os error 30)" unless a codex outside xv had made the directory
+# (codex 0.171.0 to 0.177.1, 2026-12-11).
+TMP = "/tmp"
+
+# Home-relative glob patterns for directories that hold listening sockets of desktop programs, hidden like the ones
+# under /run: the Bitwarden desktop app's own directory, the sockets it puts into the native-messaging directory of
+# each Chromium-family browser (Flatpak installs included), and herdr's.
+SOCKET_DIRS = (
+    ".cache/com.bitwarden.desktop",
+    ".config/herdr",
+    ".config/*/NativeMessagingHosts",
+    ".var/app/*/config/*/NativeMessagingHosts",
+    ".var/app/*/.mozilla/native-messaging-hosts",
+)
 
 # Only the system copy: a sandbox-exec earlier on PATH could be anything.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -187,30 +200,28 @@ def state_dir(vendor: str) -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
 
 
-def codex_daemon_dir() -> Path:
-    return Path(os.path.realpath(CODEX_DAEMON_ROOT)) / f"codex-daemon-{os.geteuid()}"
+def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
+    """Why _bwrap will not put cwd (already resolved) back into its private /tmp, or None. tmpdir is xv's temporary
+    directory for the round, or the directory it will be made in."""
+    if cwd == Path(TMP) or (cwd.is_relative_to(TMP) and tmpdir.is_relative_to(cwd)):
+        return (
+            f"{cwd} cannot be the job's directory: {TMP} is private inside the sandbox, and xv puts one job directory "
+            f"back into it, not {TMP} itself or a directory that holds everyone's temporary files; use a subdirectory"
+        )
+    return None
 
 
-def ensure_codex_daemon_dir() -> None:
-    """Create codex's app-server socket directory on the host when it is missing (see CODEX_DAEMON_ROOT). An entry
-    that is already there is left as it is. codex lstats the path after its own mkdir and returns PermissionDenied
-    unless it is a directory (a symlink is not), owned by the effective uid, with mode exactly 0700:
-    codex-rs/uds/src/daemon_directory.rs:28-37, identical in 0.171.0, 0.173.0 and 0.177.1 (read in the source, not
-    exercised against a real codex)."""
-    path = codex_daemon_dir()
-    try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    except OSError as e:
-        raise UnsupportedPlatform(
-            f"cannot create {path} (codex's socket directory, which xv hides from the vendor in every round): {e}"
-        ) from e
-
-
-def wrap(vendor: str, argv: list[str], tmpdir: Path, writable: Path | None = None, pidns: bool = True) -> list[str]:
+def wrap(
+    vendor: str,
+    argv: list[str],
+    tmpdir: Path,
+    writable: Path | None = None,
+    pidns: bool = True,
+    cwd: Path | None = None,
+) -> list[str]:
     """Return argv wrapped so the vendor CLI cannot write outside its own state dirs (spec R3),
-    plus writable when given (--write mode). pidns=False leaves out bwrap's --unshare-pid."""
+    plus writable when given (--write mode). pidns=False leaves out bwrap's --unshare-pid. cwd (already resolved)
+    is the directory the job runs in: bwrap puts it back, read-only, when it lies under its private /tmp."""
     check(vendor)
     if vendor == "codex":
         if sys.platform != "linux":
@@ -219,7 +230,9 @@ def wrap(vendor: str, argv: list[str], tmpdir: Path, writable: Path | None = Non
         state = state_dir("codex")
         protect = list(CODEX_STATE_READONLY)
         extra = sorted(p.name for p in state.glob("*.config.toml")) if state.is_dir() else []
-        return _bwrap("codex", argv, tmpdir, state, protect + extra, CODEX_STATE_REQUIRED, state, writable, pidns=pidns)
+        return _bwrap(
+            "codex", argv, tmpdir, state, protect + extra, CODEX_STATE_REQUIRED, state, writable, pidns=pidns, cwd=cwd
+        )
     state = state_dir("agy")
     if sys.platform == "darwin":
         return _seatbelt(
@@ -243,6 +256,7 @@ def wrap(vendor: str, argv: list[str], tmpdir: Path, writable: Path | None = Non
         writable,
         shadow_entries=STATE_SHADOW,
         pidns=pidns,
+        cwd=cwd,
     )
 
 
@@ -367,14 +381,24 @@ def _bwrap(
     writable: Path | None = None,
     shadow_entries=(),
     pidns: bool = True,
+    cwd: Path | None = None,
 ) -> list[str]:
-    """Shared bwrap line: read-only root, hidden sockets and secrets, writable state dir with its
+    """Shared bwrap line: read-only root, private /tmp, hidden sockets and secrets, writable state dir with its
     config-like entries re-protected, writable tmpdir. Layout measured for agy 2026-10-12."""
-    # A read-only mount does not stop connect() to path-based unix sockets, so hide the whole of /run:
-    # docker.sock, the system and user D-Bus, systemd --user and the like all live there. Same for the X11
-    # socket dir and the tmux socket dir, which sit under /tmp.
-    uid = os.getuid()
-    hide = []
+    # A read-only mount does not stop connect() to path-based unix sockets. /tmp becomes an empty tmpfs (see TMP):
+    # of the host's, the vendor sees only what the binds below put back, each as writable as it was before. The
+    # job's own directory comes first, so that every mask and writable bind nested in it still lands on top.
+    hide = ["--tmpfs", TMP]
+    back = cwd if cwd is not None and cwd.is_relative_to(TMP) else None
+    if back is not None:
+        if why := tmp_cwd_error(back, tmpdir):
+            raise ValueError(why)
+        hide += ["--ro-bind", str(back), str(back)]
+
+    def in_view(path: str) -> bool:
+        return not Path(path).is_relative_to(TMP) or (back is not None and Path(path).is_relative_to(back))
+
+    # Hide the whole of /run too: docker.sock, the system and user D-Bus, systemd --user and the like live there.
     if os.path.isdir("/run"):
         hide += ["--tmpfs", "/run"]
         # /etc/resolv.conf may be a symlink into /run (systemd-resolved); re-expose just that file so DNS
@@ -382,17 +406,14 @@ def _bwrap(
         real = os.path.realpath("/etc/resolv.conf")
         if real.startswith("/run/") and os.path.isfile(real):
             hide += ["--ro-bind", real, real]
-    if os.path.isdir("/tmp/.X11-unix"):
-        hide += ["--tmpfs", "/tmp/.X11-unix"]
-    d = f"{os.environ.get('TMUX_TMPDIR') or '/tmp'}/tmux-{uid}"
-    if os.path.isdir(d):
+    # The tmux socket dir sits under /tmp unless TMUX_TMPDIR moves it.
+    d = f"{os.environ.get('TMUX_TMPDIR') or TMP}/tmux-{os.getuid()}"
+    if os.path.isdir(d) and in_view(d):
         hide += ["--tmpfs", d]
-    # The sockets of a codex app-server running on the host live here; `codex exec --remote unix://` hands such a
-    # server a prompt to run outside this sandbox (codex-rs/exec/src/remote.rs in 0.177.1, read, not exercised).
-    # codex only accepts the directory with mode 0700. run_round creates it first, so a round always has it covered.
-    d = str(codex_daemon_dir())
-    if os.path.isdir(d):
-        hide += ["--perms", "0700", "--tmpfs", d]
+    for pattern in SOCKET_DIRS:
+        for p in sorted(Path.home().glob(pattern)):
+            if p.is_dir():
+                hide += ["--tmpfs", str(p.resolve())]
     # the vendor reads whatever it is told to (web pages can carry injected instructions), and what it
     # reads can leave with the conversation: blank out credentials. Placed before the --bind entries below.
     # secrets that sit inside the writable dir (a worktree under ~/projects/<x>/) are masked after the --bind below
@@ -433,7 +454,9 @@ def _bwrap(
         # The whole gitdir stays read-only (part of the ro root): index, HEAD and config.worktree cannot change, so
         # the vendor cannot add (gitlinks included), commit, switch branches or plant config the host's git would
         # read. DIR/.git is ro-bound back after the --bind of DIR.
-        linked_worktree_gitdir(writable, own_state)  # validate only
+        common = linked_worktree_gitdir(writable, own_state).parent.parent
+        if not in_view(str(common)):
+            write += ["--ro-bind", str(common), str(common)]  # git in DIR reads the repository through it
         write += ["--bind", str(writable), str(writable), "--ro-bind", str(writable / ".git"), str(writable / ".git")]
         write += hide_after
     return [

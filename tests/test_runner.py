@@ -21,7 +21,9 @@ needs_bwrap = pytest.mark.usefixtures("real_bwrap")
 def codex_home(fake_home, monkeypatch, bwrap_unusable):
     """Vendors pass isolation.check against fake_home; without a usable bwrap, wrap becomes a passthrough."""
     if sys.platform != "linux" or bwrap_unusable:
-        monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+        monkeypatch.setattr(
+            runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv)
+        )
 
 
 @pytest.fixture
@@ -72,25 +74,19 @@ def test_codex_done(store, tmp_path, env, fixture_path):
     assert (rd / "response.md").read_text(encoding="utf-8").startswith("### Data directory paths")
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="only the bwrap layout needs the directory")
-@pytest.mark.parametrize("vendor", [CodexVendor(), AgyVendor()], ids=["codex", "agy"])
-def test_daemon_dir_exists_before_wrap(store, tmp_path, env, fixture_path, codex_daemon_root, monkeypatch, vendor):
-    made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
+def test_job_cwd_reaches_wrap(store, tmp_path, env, fixture_path, monkeypatch):
     seen = []
-
-    def wrap(name, argv, tmpdir, writable=None, pidns=True):
-        seen.append(made.is_dir())  # wrap only covers a directory that is there
-        return list(argv)
-
-    monkeypatch.setattr(runner, "wrap", wrap)
-    job = new_job(store, tmp_path, vendor=vendor.name)
-    runner.run_round(store, job, 1, vendor, popen_env=env(fixture_path(f"{vendor.name}-done")))
-    assert seen == [True]
+    monkeypatch.setattr(
+        runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: seen.append(cwd) or list(argv)
+    )
+    job = new_job(store, tmp_path)
+    runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done")))
+    assert seen == [tmp_path]  # bwrap has to put a job directory under /tmp back
 
 
 def test_argv_reaches_cli(store, tmp_path, env, fixture_path, monkeypatch):
     # the fake writes argv.json outside the sandbox's writable dirs, so check argv without bwrap
-    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv))
     job = new_job(store, tmp_path)
     out = tmp_path / "argv.json"
     runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done"), XV_FAKE_ARGV_OUT=out))
@@ -100,7 +96,9 @@ def test_argv_reaches_cli(store, tmp_path, env, fixture_path, monkeypatch):
 def test_job_without_pidns_reaches_wrap(store, tmp_path, env, fixture_path, monkeypatch):
     seen = []
     monkeypatch.setattr(
-        runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: seen.append(pidns) or list(argv)
+        runner,
+        "wrap",
+        lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: seen.append(pidns) or list(argv),
     )
     job = store.create("codex", str(tmp_path), 30, True, None, "question", pidns=False)
     runner.run_round(store, job, 1, CodexVendor(), popen_env=env(fixture_path("codex-done")))
@@ -112,7 +110,7 @@ def test_background_process_dies_with_round(store, tmp_path, env, fixture_path, 
     monkeypatch.setattr(
         runner,
         "wrap",
-        lambda vendor, argv, tmpdir, writable=None, pidns=True: [
+        lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: [
             "sh",
             "-c",
             f'sleep 60 >/dev/null 2>&1 & echo $! > {pidfile}; exec "$@"',
@@ -281,7 +279,7 @@ def test_scrub_env_drops_git_config_family():
 
 
 def test_nested_git_written_on_failed_round(store, tmp_path, env, fixture_path, monkeypatch):
-    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True: list(argv))
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv))
     work = tmp_path / "wt"
     subprocess.run(["git", "init", "-q", str(work)], check=True)
     (work / "sub" / ".git").mkdir(parents=True)

@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -52,13 +53,22 @@ def codex_isolation(bwrap_unusable: str | None) -> None:
         _need_bwrap(bwrap_unusable)
 
 
-@pytest.fixture(autouse=True)
-def codex_daemon_root(tmp_path, monkeypatch):
-    """Point isolation.ensure_codex_daemon_dir at a per-test directory, so in-process rounds leave the host's /tmp
-    alone."""
-    root = tmp_path / "daemon-root"
+@pytest.fixture
+def host_dir(real_bwrap):
+    """host_dir("home") -> a new directory outside /tmp. Inside bwrap /tmp is an empty tmpfs, so a test whose
+    vendor has to see an ordinary host directory (a home, a repository) cannot keep it under pytest's tmp_path."""
+    base = Path(tempfile.mkdtemp(prefix="xv-test-", dir="/var/tmp"))
+    yield lambda name: Path(tempfile.mkdtemp(prefix=f"{name}-", dir=base))
+    shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture
+def tmp_root(tmp_path, monkeypatch):
+    """Make isolation treat a per-test directory as /tmp, for tests that only build the bwrap argv: whether
+    pytest's own tmp_path lies under the real /tmp depends on TMPDIR."""
+    root = tmp_path / "tmproot"
     root.mkdir()
-    monkeypatch.setattr(isolation, "CODEX_DAEMON_ROOT", str(root))
+    monkeypatch.setattr(isolation, "TMP", str(root))
     return root
 
 

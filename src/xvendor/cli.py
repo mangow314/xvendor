@@ -158,6 +158,9 @@ def cmd_start(store: JobStore, args) -> int:
         isolation.check(args.vendor)
     except isolation.UnsupportedPlatform as e:
         raise Fail(str(e)) from None
+    if sys.platform == "linux":
+        if why := isolation.tmp_cwd_error(cwd.resolve(), Path(tempfile.gettempdir()).resolve()):
+            raise Fail(why)
     pidns = os.environ.get("XV_NO_PIDNS") != "1"
     if not pidns and writable is not None:
         raise Fail(

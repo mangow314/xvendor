@@ -3,7 +3,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -11,7 +10,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from xvendor.events import Event
-from xvendor.isolation import UnsupportedPlatform, ensure_codex_daemon_dir, has_gitlinks, nested_git, wrap
+from xvendor.isolation import UnsupportedPlatform, has_gitlinks, nested_git, wrap
 from xvendor.jobs import JobError, JobStore
 from xvendor.vendors.base import Vendor
 
@@ -66,11 +65,7 @@ def run_round(
             built = vendor.build(n, meta["session"], prompt, meta["profile"], meta.get("mode", "read"))
             if meta.get("mode") == "write" and has_gitlinks(Path(meta["writable"])):
                 raise RuntimeError(f"{meta['writable']} now has submodule entries (gitlinks); refusing the write round")
-            # for agy too: bwrap can only cover the directory if it exists when the round starts, and a codex
-            # started on the host mid-round would otherwise put its sockets in view
-            if sys.platform == "linux":
-                ensure_codex_daemon_dir()
-            argv = wrap(vendor.name, built, tmpdir, writable, pidns=meta.get("pidns", True))
+            argv = wrap(vendor.name, built, tmpdir, writable, pidns=meta.get("pidns", True), cwd=Path(meta["cwd"]))
         except (UnsupportedPlatform, ValueError, RuntimeError) as e:
             msg = str(e)
             (rd / "stderr.log").write_text(msg + "\n", encoding="utf-8")

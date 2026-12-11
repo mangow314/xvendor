@@ -129,6 +129,11 @@ def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp
         wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
     with pytest.raises(ValueError, match="holds the unix socket"):
         wrap("codex", ["codex"], tmp_path / "t", cwd=cwd / "a" / "b")  # the socket directory itself
+    # the same directory outside /tmp is part of the read-only root as before
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.mknod(elsewhere / "X0", stat.S_IFSOCK | 0o600)
+    assert isolation.tmp_cwd_error(elsewhere, tmp_path / "t") is None
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can list any directory")
@@ -143,11 +148,6 @@ def test_cwd_under_tmp_with_an_unlistable_dir_is_refused(tmp_path, monkeypatch, 
             wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
     finally:
         locked.chmod(0o755)
-    # the same directory outside /tmp is part of the read-only root as before
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    os.mknod(elsewhere / "X0", stat.S_IFSOCK | 0o600)
-    assert isolation.tmp_cwd_error(elsewhere, tmp_path / "t") is None
 
 
 def test_tmux_dir_masked_only_where_the_vendor_could_see_it(tmp_path, monkeypatch, tmp_root):

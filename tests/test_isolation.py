@@ -986,7 +986,8 @@ def test_ensure_codex_daemon_dir_creates_private_dir(codex_daemon_root):
     isolation.ensure_codex_daemon_dir()
     made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
     assert made.is_dir()
-    assert made.stat().st_mode & 0o777 == 0o700  # codex refuses any other mode
+    # codex returns PermissionDenied for any other mode (codex-rs/uds/src/daemon_directory.rs:31-36, 0.177.1)
+    assert made.stat().st_mode & 0o777 == 0o700
 
 
 def test_ensure_codex_daemon_dir_leaves_existing_entry_alone(codex_daemon_root):

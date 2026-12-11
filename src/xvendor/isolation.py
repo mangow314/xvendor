@@ -189,7 +189,10 @@ def state_dir(vendor: str) -> Path:
 
 def ensure_codex_daemon_dir() -> None:
     """Create codex's app-server socket directory on the host when it is missing (see CODEX_DAEMON_ROOT). An entry
-    that is already there is left as it is: codex checks its owner and mode itself."""
+    that is already there is left as it is. codex lstats the path after its own mkdir and returns PermissionDenied
+    unless it is a directory (a symlink is not), owned by the effective uid, with mode exactly 0700:
+    codex-rs/uds/src/daemon_directory.rs:28-37, identical in 0.171.0, 0.173.0 and 0.177.1 (read in the source, not
+    exercised against a real codex)."""
     path = Path(os.path.realpath(CODEX_DAEMON_ROOT)) / f"codex-daemon-{os.geteuid()}"
     try:
         os.mkdir(path, 0o700)

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from xvendor import isolation
+
 TESTS = Path(__file__).parent
 FIXTURES = TESTS / "fixtures"
 FAKES = TESTS / "fakes"
@@ -48,6 +50,16 @@ def codex_isolation(bwrap_unusable: str | None) -> None:
     """For tests whose codex round goes through the real isolation.wrap: bwrap on Linux, no wrapper elsewhere."""
     if sys.platform == "linux":
         _need_bwrap(bwrap_unusable)
+
+
+@pytest.fixture(autouse=True)
+def codex_daemon_root(tmp_path, monkeypatch):
+    """Point isolation.ensure_codex_daemon_dir at a per-test directory, so in-process rounds leave the host's /tmp
+    alone."""
+    root = tmp_path / "daemon-root"
+    root.mkdir()
+    monkeypatch.setattr(isolation, "CODEX_DAEMON_ROOT", str(root))
+    return root
 
 
 @pytest.fixture

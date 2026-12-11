@@ -256,6 +256,15 @@ bubblewrap (`bwrap`) layout:
   not keep the first round's flag. Every `-c` goes before `exec`: a `-c`
   after `exec` or `resume` makes codex drop all top-level `-c`, including a
   wrapper script's `model_provider`.
+- **One directory created on the host for codex (Linux).** Before a codex
+  round `xv` creates `/tmp/codex-daemon-<uid>` (mode 0700, empty) if it is
+  missing, and never changes one that exists. codex's sandbox creates this
+  directory, its app-server socket directory, before every shell command;
+  `/tmp` is read-only inside `bwrap` and emptied at boot, so without it
+  every command fails with `error building bubblewrap command: Read-only
+  file system (os error 30)` while the round still ends as `done`. This
+  is a write by `xv` itself on the host, outside its job directory; nothing
+  new becomes writable for the vendor.
 - **agy's own `--sandbox`** does not stop its file-writing tools, so `xv`
   does not rely on it.
 - **Refuse, never degrade.** `xv start agy` refuses when `bwrap` (Linux) or

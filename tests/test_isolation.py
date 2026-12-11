@@ -980,3 +980,26 @@ def test_nested_git_marks_unreadable(tmp_path):
         (wt / "locked").chmod(0o755)
     assert f"{wt / 'locked'} (could not be entered)" in found
     assert str(wt / "ok" / ".git") in found
+
+
+def test_ensure_codex_daemon_dir_creates_private_dir(codex_daemon_root):
+    isolation.ensure_codex_daemon_dir()
+    made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
+    assert made.is_dir()
+    assert made.stat().st_mode & 0o777 == 0o700  # codex refuses any other mode
+
+
+def test_ensure_codex_daemon_dir_leaves_existing_entry_alone(codex_daemon_root):
+    made = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
+    made.mkdir(mode=0o755)
+    made.chmod(0o755)
+    (made / "sock").write_text("x")
+    isolation.ensure_codex_daemon_dir()
+    assert made.stat().st_mode & 0o777 == 0o755
+    assert (made / "sock").read_text() == "x"
+
+
+def test_ensure_codex_daemon_dir_refuses_when_it_cannot_create(codex_daemon_root, monkeypatch):
+    monkeypatch.setattr(isolation, "CODEX_DAEMON_ROOT", str(codex_daemon_root / "missing"))
+    with pytest.raises(UnsupportedPlatform, match="codex-daemon-"):
+        isolation.ensure_codex_daemon_dir()

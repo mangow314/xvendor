@@ -3,6 +3,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -10,7 +11,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from xvendor.events import Event
-from xvendor.isolation import UnsupportedPlatform, has_gitlinks, nested_git, wrap
+from xvendor.isolation import UnsupportedPlatform, ensure_codex_daemon_dir, has_gitlinks, nested_git, wrap
 from xvendor.jobs import JobError, JobStore
 from xvendor.vendors.base import Vendor
 
@@ -65,6 +66,8 @@ def run_round(
             built = vendor.build(n, meta["session"], prompt, meta["profile"], meta.get("mode", "read"))
             if meta.get("mode") == "write" and has_gitlinks(Path(meta["writable"])):
                 raise RuntimeError(f"{meta['writable']} now has submodule entries (gitlinks); refusing the write round")
+            if vendor.name == "codex" and sys.platform == "linux":
+                ensure_codex_daemon_dir()
             argv = wrap(vendor.name, built, tmpdir, writable, pidns=meta.get("pidns", True))
         except (UnsupportedPlatform, ValueError, RuntimeError) as e:
             msg = str(e)

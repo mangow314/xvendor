@@ -63,7 +63,7 @@ xv stop <job>                      # 中途砍掉這一輪；session 保留
 xv list [--all]                    # 執行中＋最近 3 天的 job（--all 列全部）
 xv close <job>                     # 關掉 job 的 pane
 xv watch <job>                     # 在任何終端機跟看執行中的這一輪
-xv doctor [codex] [agy]            # 每家跑一次極小的真實請求：現在能不能開 job
+xv doctor [codex] [agy]            # 每家跑一次極小的真實請求：現在能不能在 job 裡跑 shell 指令
 
 # codex profile（檔案放在 ~/.codex 或 $CODEX_HOME）
 xv start codex --profile xv-review --file brief.md                 # review：關閉 web search
@@ -123,6 +123,7 @@ exclude = ["*PASSWORD*", "*PASSW*", "*CRED*"]
 - **唯讀根目錄。** 整個檔案系統掛成唯讀。可寫的只有廠商自己的狀態目錄、每輪專用的暫存目錄（跑完即刪，並設為 `TMPDIR`），以及寫入模式下的 `DIR`（必須是 linked worktree；`DIR/.git` 不可為 symlink，主 repo 不可位於 `DIR` 內）。worktree 的整個 git 目錄（含 `DIR/.git`）保持唯讀，所以外廠不能 `git add`（含 gitlink）、`commit`、切分支，不能改 git 設定檔。你自己的 git 設定從 worktree 內執行的程式（`textconv`、`filter`、`core.hooksPath`）不在保護範圍，見「寫入模式」。威脅模型邊界：`xv` 擋的是外廠從 `DIR` 內能做的事；你自己在 `DIR` 外建的、指回 `DIR` 的 symlink，或把廠商 state 目錄和 repo 放進彼此裡面，不在防護範圍。
 - **獨立 pid 命名空間。** bwrap 加 `--unshare-pid`：round 結束時外廠留下的背景行程（含 `setsid` 出去的）一併結束，宿主行程對它不可見（`/proc/<pid>/root` 無從利用）。在遮蔽部分 `/proc` 的 Docker 容器裡，kernel 不允許掛新的 `/proc`，`xv start` 會帶著 bwrap 的錯誤停下。解法二選一：容器加 `--security-opt systempaths=unconfined` 重建；或設 `XV_NO_PIDNS=1`，唯讀 job 不開 pid 命名空間（背景行程會活過 round，`/proc` 看得到宿主行程，`--write` 一律拒絕）。
 - **`/run` 與 X11 隱藏。** `/run`、`/tmp/.X11-unix` 和預設的 tmux socket 目錄（`$TMUX_TMPDIR` 或 `/tmp` 下的 `tmux-<uid>`）被換成空的記憶體資料夾。唯讀掛載擋不住對路徑型 unix socket 的 `connect()`，而這些目錄裡正是能在沙箱外執行指令的 socket：`docker.sock`（`docker` 群組的使用者等同 root）、系統與使用者 D-Bus、`systemd --user`、X11 display、你的 tmux server。只有當 `/etc/resolv.conf` 是指向 `/run` 的 symlink 時，才把它的目標補回去，讓 DNS 仍可用。
+- **codex 的 app-server socket 隱藏。** `/tmp/codex-daemon-<uid>` 用同樣的方式換成空的記憶體資料夾，權限 0700（codex 要求的權限）。你機器上跑著的 codex app-server 把 socket 放在這裡，而 `codex exec --remote unix://` 可以把 prompt 交給這種 server 在沙箱外執行；不蓋住的話，agy 的 shell 指令連得到它。這個資料夾只屬於該回合、可寫，和上面幾個一樣。有一樣東西在 `xv` 裡會失效：設定成 `codex-desktop://` 網址的 MCP server，它要透過這個目錄裡的 socket 連線。
 - **憑證蓋掉**（目錄換成空資料夾，檔案換成空檔）。家目錄下：`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.config/gh`、`~/.kube`、`~/.git-credentials`、`~/.npmrc`、`~/.pgpass`、`~/.netrc`、`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.gemini/antigravity-cli/antigravity-oauth-token`、`~/.gemini/antigravity-cli/conversations`、`~/.gemini/oauth_creds.json`、`~/.gemini/google_accounts.json`、`~/.mozilla`、`~/.config/google-chrome`、`~/.config/chromium`、`~/.config/BraveSoftware`、`~/.config/Bitwarden CLI`、`~/.config/gcloud`、`~/.docker/config.json`、`~/.password-store`、`~/.claude.json`、`~/.claude/projects`、`~/.codex/sessions`、`~/.codex/history.jsonl`，macOS 上另有 `~/Library/Application Support` 下的 Chrome、Chromium、Brave、Firefox、Bitwarden CLI 資料夾與 `~/Library/Cookies`，以及各專案的 `.env`：`~/projects/*/.env`、`~/projects/*/.env.*`、`~/projects/*/*/.env`、`~/projects/*/.envrc`。（以 `src/xvendor/isolation.py` 的 `SECRET_PATHS`、`SECRET_GLOBS` 為準。）位於該廠商自己狀態目錄內的項目對該廠商不蓋，所以它保有自己的登入。
 - **狀態目錄可寫，設定鎖唯讀。** 廠商必須能寫自己的狀態，所以該目錄可寫，但之後無沙箱的執行會載入的項目維持唯讀：
   - agy，`~/.gemini/antigravity-cli`：`settings.json`、`builtin`。`bin` 改以每輪用完即丟的副本蓋上（agy 每次執行 shell 指令前會重寫 `bin/agentapi`，副本讓它寫得進去，宿主的檔案不變、round 結束副本就刪）。

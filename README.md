@@ -90,7 +90,7 @@ xv stop <job>                      # cut a round short; the session is kept
 xv list [--all]                    # running jobs + jobs from the last 3 days (--all: every job)
 xv close <job>                     # close the job's pane
 xv watch <job>                     # follow a running round from any terminal
-xv doctor [codex] [agy]            # one tiny real round per vendor: can it run a job right now?
+xv doctor [codex] [agy]            # one tiny real round per vendor: can it run a shell command in a job right now?
 
 # codex profiles (files in ~/.codex, or $CODEX_HOME)
 xv start codex --profile xv-review --file brief.md                 # review: web search off
@@ -214,6 +214,14 @@ bubblewrap (`bwrap`) layout:
   is effectively root), the system and user D-Bus, `systemd --user`, the X11
   display, your tmux server. Only `/etc/resolv.conf`'s target is put back
   when it is a symlink into `/run`, so DNS still works.
+- **codex's app-server sockets hidden.** `/tmp/codex-daemon-<uid>` is covered
+  the same way, with an empty in-memory folder of mode 0700 (the mode codex
+  requires). A codex app-server running on your machine keeps its sockets
+  there, and `codex exec --remote unix://` hands such a server a prompt to
+  run outside the sandbox; agy's shell commands could otherwise reach them.
+  The folder is private to the round and writable, like the ones above.
+  One thing stops working inside `xv`: an MCP server configured with a
+  `codex-desktop://` URL, which connects through a socket in that directory.
 - **Credentials blanked out** (directories become empty folders, files become
   empty files) under your home directory: `~/.ssh`, `~/.aws`, `~/.gnupg`,
   `~/.config/gh`, `~/.kube`, `~/.git-credentials`, `~/.npmrc`, `~/.pgpass`,

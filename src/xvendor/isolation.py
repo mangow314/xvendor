@@ -187,13 +187,17 @@ def state_dir(vendor: str) -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
 
 
+def codex_daemon_dir() -> Path:
+    return Path(os.path.realpath(CODEX_DAEMON_ROOT)) / f"codex-daemon-{os.geteuid()}"
+
+
 def ensure_codex_daemon_dir() -> None:
     """Create codex's app-server socket directory on the host when it is missing (see CODEX_DAEMON_ROOT). An entry
     that is already there is left as it is. codex lstats the path after its own mkdir and returns PermissionDenied
     unless it is a directory (a symlink is not), owned by the effective uid, with mode exactly 0700:
     codex-rs/uds/src/daemon_directory.rs:28-37, identical in 0.171.0, 0.173.0 and 0.177.1 (read in the source, not
     exercised against a real codex)."""
-    path = Path(os.path.realpath(CODEX_DAEMON_ROOT)) / f"codex-daemon-{os.geteuid()}"
+    path = codex_daemon_dir()
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
@@ -381,6 +385,12 @@ def _bwrap(
     d = f"{os.environ.get('TMUX_TMPDIR') or '/tmp'}/tmux-{uid}"
     if os.path.isdir(d):
         hide += ["--tmpfs", d]
+    # The sockets of a codex app-server running on the host live here; `codex exec --remote unix://` hands such a
+    # server a prompt to run outside this sandbox (codex-rs/exec/src/remote.rs in 0.177.1, read, not exercised).
+    # codex only accepts the directory with mode 0700.
+    d = str(codex_daemon_dir())
+    if os.path.isdir(d):
+        hide += ["--perms", "0700", "--tmpfs", d]
     # the vendor reads whatever it is told to (web pages can carry injected instructions), and what it
     # reads can leave with the conversation: blank out credentials. Placed before the --bind entries below.
     # secrets that sit inside the writable dir (a worktree under ~/projects/<x>/) are masked after the --bind below

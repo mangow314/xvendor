@@ -67,6 +67,35 @@ def test_codex_argv_structure(tmp_path, monkeypatch):
     assert argv[-4:] == ["--", "codex", "exec", "hi"]
 
 
+def test_bwrap_hides_codex_daemon_dir_only_when_it_exists(tmp_path, monkeypatch, codex_daemon_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    d = str(codex_daemon_root / f"codex-daemon-{os.geteuid()}")
+    assert d not in wrap("codex", ["codex"], tmp_path / "t")
+    isolation.ensure_codex_daemon_dir()
+    argv = wrap("codex", ["codex"], tmp_path / "t")
+    at = argv.index(d)
+    assert argv[at - 3 : at] == ["--perms", "0700", "--tmpfs"]
+    assert at < argv.index("--bind")  # with the other hidden socket dirs, ahead of the writable binds
+
+
+@needs_bwrap
+def test_codex_daemon_sockets_hidden_in_bwrap(tmp_path_factory, monkeypatch, codex_daemon_root):
+    home = tmp_path_factory.mktemp("home")
+    (home / ".codex" / "hooks").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    isolation.ensure_codex_daemon_dir()
+    d = codex_daemon_root / f"codex-daemon-{os.geteuid()}"
+    (d / "control").write_text("x")
+    tmp = tmp_path_factory.mktemp("codextmp")
+    code = f"import os; print(os.listdir({str(d)!r}), oct(os.stat({str(d)!r}).st_mode & 0o777))"
+    proc = subprocess.run(wrap("codex", [sys.executable, "-c", code], tmp), capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.split() == ["[]", "0o700"]
+    assert os.listdir(d) == ["control"]
+
+
 def test_codex_without_pidns_drops_unshare_pid(tmp_path, monkeypatch):
     fake_codex_home(tmp_path, monkeypatch)
     assert "--unshare-pid" in wrap("codex", ["codex"], tmp_path / "t")

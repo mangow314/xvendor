@@ -486,10 +486,14 @@ def _bwrap(
     # secrets that sit inside the writable dir (a worktree under ~/projects/<x>/) are masked after the --bind below
     hide_after = []
     xauth = _xauthority()
+    # $XAUTHORITY under /run or the private /tmp is gone with them, unless one of these binds brings back a
+    # directory that holds it: then its mask has to come after that bind (hide_last)
+    brought_back = [back, tmpdir]
+    xauth_gone = None
     for path, args in _secret_items(Path.home(), own_state):
-        if path == xauth and (path.is_relative_to("/run") or not in_view(str(path))):
-            continue  # gone with /run or the private /tmp already; a bind here would only put its name back
-        if writable is not None and path.is_relative_to(writable):
+        if path == xauth and (path.is_relative_to("/run") or path.is_relative_to(TMP)):
+            xauth_gone = path
+        elif writable is not None and path.is_relative_to(writable):
             hide_after += args
         else:
             hide += args
@@ -533,6 +537,10 @@ def _bwrap(
             write += ["--ro-bind", str(common), str(common)]  # git in DIR reads the repository through it
         write += ["--bind", str(writable), str(writable), "--ro-bind", str(writable / ".git"), str(writable / ".git")]
         write += hide_after
+        brought_back += [writable, common]
+    hide_last = []
+    if xauth_gone is not None and any(b is not None and xauth_gone.is_relative_to(b) for b in brought_back):
+        hide_last += ["--ro-bind", "/dev/null", str(xauth_gone)]
     # The user's own list goes last, on top of every bind above, so that none of them brings a listed directory
     # back. A listed directory that holds something the job cannot run without is refused instead.
     user_hide = []
@@ -565,6 +573,7 @@ def _bwrap(
         "--bind",
         tmp,
         tmp,
+        *hide_last,
         *user_hide,
         "--setenv",
         "TMPDIR",

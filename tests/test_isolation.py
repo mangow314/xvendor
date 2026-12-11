@@ -251,6 +251,10 @@ def test_xauthority_is_masked_like_a_credential(tmp_path, monkeypatch, tmp_root)
     argv = wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
     at = seq_at(argv, "--ro-bind", "/dev/null", str(in_tmp))
     assert len(at) == 1 and at[0] > seq_at(argv, "--ro-bind", str(cwd), str(cwd))[0]
+    # xv's own temporary directory comes back too
+    argv = wrap("codex", ["codex"], cwd)
+    at = seq_at(argv, "--ro-bind", "/dev/null", str(in_tmp))
+    assert len(at) == 1 and at[0] > seq_at(argv, "--bind", str(cwd), str(cwd))[0]
 
 
 def test_xauthority_under_run_is_left_to_the_tmpfs_there(tmp_path, monkeypatch, tmp_root):
@@ -820,6 +824,19 @@ def test_user_listed_dirs_and_the_write_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("XV_HIDE_DIRS", str(wt))
     with pytest.raises(ValueError, match=f"would hide {wt}, the --write directory"):
         wrap("codex", ["codex"], tmp_path / "t", wt)
+
+
+@needs_git
+def test_xauthority_under_tmp_is_masked_when_the_write_dir_or_its_repo_brings_it_back(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    wt, gitdir = make_worktree(tmp_root)
+    common = gitdir.parent.parent
+    for cookie, bind in ((wt / "xauth", ["--bind", str(wt), str(wt)]), (common / "xauth", ["--ro-bind", str(common)])):
+        cookie.write_text("COOKIE")
+        monkeypatch.setenv("XAUTHORITY", str(cookie))
+        argv = wrap("codex", ["codex"], tmp_path / "t", wt, cwd=tmp_path)
+        at = seq_at(argv, "--ro-bind", "/dev/null", str(cookie))
+        assert len(at) == 1 and at[0] > seq_at(argv, *bind)[0]
 
 
 @needs_git

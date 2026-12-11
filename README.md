@@ -292,7 +292,8 @@ bubblewrap (`bwrap`) layout:
   `~/.claude.json`, `~/.claude/projects`, `~/.codex/sessions`,
   `~/.codex/history.jsonl`, `~/.Xauthority` and the file `$XAUTHORITY` names
   when that is set (the X11 cookie, which lets a program use your display;
-  a file under `/run` or `/tmp` is already gone with those), on macOS the Chrome, Chromium, Brave, Firefox
+  a file under `/run` or `/tmp` is already gone with those, and is blanked
+  out as well when a directory `xv` puts back holds it), on macOS the Chrome, Chromium, Brave, Firefox
   and Bitwarden CLI folders under `~/Library/Application Support` and
   `~/Library/Cookies`, plus per-project `.env` files:
   `~/projects/*/.env`, `~/projects/*/.env.*`, `~/projects/*/*/.env` and

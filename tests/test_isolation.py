@@ -267,18 +267,30 @@ def test_xauthority_under_run_is_left_to_the_tmpfs_there(tmp_path, monkeypatch, 
     assert seq_at(argv, "--tmpfs", "/run") and str(in_run) not in argv
 
 
-def test_user_listed_dirs_are_hidden_on_top_of_every_bind(tmp_path, monkeypatch, tmp_root):
+def test_hide_dirs_file_follows_xdg_config_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    assert isolation.hide_dirs_file() == tmp_path / "cfg" / "xvendor" / "hide-dirs"
+    for unset in ("", "relative/cfg"):  # a relative one would be looked up in the job's directory
+        monkeypatch.setenv("XDG_CONFIG_HOME", unset)
+        assert isolation.hide_dirs_file() == tmp_path / "home" / ".config" / "xvendor" / "hide-dirs"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert isolation.hide_dirs_file() == tmp_path / "home" / ".config" / "xvendor" / "hide-dirs"
+
+
+def test_user_listed_dirs_are_hidden_on_top_of_every_bind(tmp_path, monkeypatch, tmp_root, hide_dirs):
     home, state = fake_codex_home(tmp_path, monkeypatch)
     tmpdir = tmp_path / "t"
-    monkeypatch.delenv("XV_HIDE_DIRS", raising=False)
-    unset = wrap("codex", ["codex"], tmpdir)
-    monkeypatch.setenv("XV_HIDE_DIRS", "")
-    assert wrap("codex", ["codex"], tmpdir) == unset
+    no_file = wrap("codex", ["codex"], tmpdir)
+    assert isolation.user_hide_dirs() == ([], [])
+    hide_dirs("", "# nothing listed yet", "   ")
+    assert wrap("codex", ["codex"], tmpdir) == no_file
     plain, real, in_state, missing = home / "daemon", home / "real", state / "extra", home / "missing"
     for d in (plain, real, in_state):
         d.mkdir()
     (home / "link").symlink_to(real)
-    monkeypatch.setenv("XV_HIDE_DIRS", os.pathsep.join(map(str, [plain, "", missing, home / "link", in_state])))
+    hide_dirs("# sockets xv does not know about", plain, "", f"  {missing}  ", home / "link", in_state)
+    assert isolation.user_hide_dirs() == ([plain, real, in_state], [str(missing)])
     argv = wrap("codex", ["codex"], tmpdir)
     last_bind = seq_at(argv, "--bind", str(tmpdir), str(tmpdir))[0]
     assert last_bind > seq_at(argv, "--bind", str(state), str(state))[0]
@@ -287,29 +299,42 @@ def test_user_listed_dirs_are_hidden_on_top_of_every_bind(tmp_path, monkeypatch,
         assert len(at) == 1 and at[0] > last_bind  # a bind after it would bring the directory back
     assert str(missing) not in argv and str(home / "link") not in argv
     assert not missing.exists()  # nothing is created on the host to mount on
-    assert argv[: last_bind + 3] + argv[last_bind + 9 :] == unset  # the rest of the line is what it was
+    assert argv[: last_bind + 3] + argv[last_bind + 9 :] == no_file  # the rest of the line is what it was
+    # the list comes from the file alone: no environment variable adds to it
+    monkeypatch.setenv("XV_HIDE_DIRS", str(tmp_path))
+    assert wrap("codex", ["codex"], tmpdir) == argv
 
 
-def test_user_listed_dirs_refuse_what_would_not_be_hidden_or_breaks_the_job(tmp_path, monkeypatch, tmp_root):
+def test_user_listed_dirs_refuse_what_would_not_be_hidden_or_breaks_the_job(tmp_path, monkeypatch, tmp_root, hide_dirs):
     home, state = fake_codex_home(tmp_path, monkeypatch)
     tmpdir, cwd = tmp_path / "t", tmp_path / "job"
     tmpdir.mkdir()
     cwd.mkdir()
 
     def refused(entry) -> str:
-        monkeypatch.setenv("XV_HIDE_DIRS", os.pathsep.join([str(home / "missing"), str(entry)]))
-        with pytest.raises(ValueError, match="^XV_HIDE_DIRS: ") as e:
+        file = hide_dirs("# a comment and a missing entry come first", home / "missing", entry)
+        with pytest.raises(ValueError) as e:
             wrap("codex", ["codex"], tmpdir, cwd=cwd)
+        assert str(e.value).startswith(f"{file}:3: ")  # the file and the line to fix
         return str(e.value)
 
-    assert "'daemon' is not an absolute path" in refused("daemon")
+    assert refused("daemon").endswith(":3: 'daemon' is not an absolute path")
+    assert refused("~/daemon").endswith(":3: '~/daemon' is not an absolute path")
     a_socket_or_file = home / "ctl"
     a_socket_or_file.write_text("x")
-    assert f"{a_socket_or_file} is not a directory" in refused(a_socket_or_file)
+    assert refused(a_socket_or_file).endswith(
+        f"{a_socket_or_file} is not a directory; list the directory that holds it"
+    )
     assert refused(state).endswith(f"would hide {state}, the vendor's state directory")
     assert refused(home).endswith(f"would hide {state}, the vendor's state directory")
     assert refused(tmpdir).endswith(f"would hide {tmpdir}, xv's temporary directory")
     assert refused(cwd).endswith(f"would hide {cwd}, the job's directory")
+    # a list xv cannot read is not an empty list
+    file = hide_dirs()
+    file.unlink()
+    file.mkdir()
+    with pytest.raises(ValueError, match=f"^{re.escape(str(file))}: cannot read the list of directories to hide: "):
+        wrap("codex", ["codex"], tmpdir, cwd=cwd)
 
 
 def test_codex_without_pidns_drops_unshare_pid(tmp_path, monkeypatch):
@@ -814,15 +839,15 @@ def test_write_argv_binds_dir(tmp_path, monkeypatch):
 
 
 @needs_git
-def test_user_listed_dirs_and_the_write_dir(tmp_path, monkeypatch):
+def test_user_listed_dirs_and_the_write_dir(tmp_path, monkeypatch, hide_dirs):
     fake_codex_home(tmp_path, monkeypatch)
     wt, _ = make_worktree(tmp_path)
     (wt / "sub").mkdir()
-    monkeypatch.setenv("XV_HIDE_DIRS", str(wt / "sub"))
+    hide_dirs(wt / "sub")
     argv = wrap("codex", ["codex"], tmp_path / "t", wt)
     assert seq_at(argv, "--tmpfs", str(wt / "sub"))[0] > seq_at(argv, "--bind", str(wt), str(wt))[0]
-    monkeypatch.setenv("XV_HIDE_DIRS", str(wt))
-    with pytest.raises(ValueError, match=f"would hide {wt}, the --write directory"):
+    hide_dirs(wt)
+    with pytest.raises(ValueError, match=f":1: {wt} would hide {wt}, the --write directory"):
         wrap("codex", ["codex"], tmp_path / "t", wt)
 
 
@@ -850,14 +875,14 @@ def test_seatbelt_write_dir(tmp_path, monkeypatch):
     assert not any(Path(p) == gitdir or gitdir in Path(p).parents for p in params)
 
 
-def test_seatbelt_hides_xauthority_and_leaves_user_listed_dirs_alone(tmp_path, monkeypatch):
+def test_seatbelt_hides_xauthority_and_leaves_user_listed_dirs_alone(tmp_path, monkeypatch, hide_dirs):
     home, _ = fake_agy_home(tmp_path, monkeypatch)
     on_darwin(tmp_path, monkeypatch)
     monkeypatch.delenv("XAUTHORITY", raising=False)
     (home / ".Xauthority").write_text("COOKIE")
     (home / "daemon").mkdir()
     # Seatbelt already denies every unix socket outside the writable dirs, so the list is for bwrap only
-    monkeypatch.setenv("XV_HIDE_DIRS", str(home / "daemon"))
+    hide_dirs(home / "daemon")
     params = seatbelt_params(wrap("agy", ["agy"], tmp_path / "t"))
     assert params[str(home / ".Xauthority")][0].startswith("S")
     assert str(home / "daemon") not in params
@@ -1404,7 +1429,7 @@ def test_real_bwrap_hides_home_socket_dirs(host_dir, monkeypatch):
 
 
 @needs_bwrap
-def test_real_bwrap_hides_user_listed_dirs_and_xauthority(host_dir, monkeypatch):
+def test_real_bwrap_hides_user_listed_dirs_and_xauthority(host_dir, monkeypatch, hide_dirs):
     _, tmp = _agy_token_home(host_dir, monkeypatch)
     home = Path(os.environ["HOME"])
     state = home / ".gemini" / "antigravity-cli"
@@ -1428,9 +1453,8 @@ def test_real_bwrap_hides_user_listed_dirs_and_xauthority(host_dir, monkeypatch)
             assert proc.returncode == 0, proc.stderr
             return proc.stdout.splitlines()
 
-        monkeypatch.delenv("XV_HIDE_DIRS", raising=False)
         assert seen() == ["['ctl'] connected ['f']", "True 0", "True 0"]  # the cookies are hidden either way
-        monkeypatch.setenv("XV_HIDE_DIRS", os.pathsep.join([str(daemon), str(home / "missing"), str(in_state)]))
+        hide_dirs(daemon, home / "missing", in_state)
         assert seen() == ["[] FileNotFoundError []", "True 0", "True 0"]
         assert (daemon / "ctl").exists() and (in_state / "f").read_text() == "x"  # host copies untouched
         assert all(c.read_text() == "COOKIE" for c in cookies)

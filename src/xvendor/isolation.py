@@ -99,8 +99,10 @@ SOCKET_DIRS = (
 )
 
 # Directories of this machine that xv cannot know about (a daemon's control socket in a project directory): the
-# user lists them here, absolute paths with os.pathsep between them, and _bwrap hides each one that exists.
-HIDE_DIRS_ENV = "XV_HIDE_DIRS"
+# user lists them in this file under $XDG_CONFIG_HOME (default ~/.config), one absolute path per line, and _bwrap
+# hides each one that exists. Blank lines and lines that start with # are skipped. A file and not an environment
+# variable, so that every xv call applies it, whatever environment its caller happens to have.
+HIDE_DIRS_FILE = "xvendor/hide-dirs"
 
 # Only the system copy: a sandbox-exec earlier on PATH could be anything.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -181,21 +183,52 @@ def _xauthority() -> Path | None:
     return Path(raw).resolve() if raw and Path(raw).is_file() else None
 
 
-def _user_hide_dirs() -> list[Path]:
-    """The directories $XV_HIDE_DIRS lists that exist, resolved. Raises ValueError for an entry that is not an
-    absolute path or that exists and is not a directory: skipping it would leave in view what the user meant to hide."""
-    out: list[Path] = []
-    for raw in os.environ.get(HIDE_DIRS_ENV, "").split(os.pathsep):
-        if not raw:
+def hide_dirs_file() -> Path:
+    """The file where the user lists more directories to hide (see HIDE_DIRS_FILE). A relative $XDG_CONFIG_HOME
+    is ignored, as the XDG base directory specification says: it would name a file in the job's directory."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base and os.path.isabs(base) else Path.home() / ".config") / HIDE_DIRS_FILE
+
+
+def user_hide_dirs(
+    state: Path | None = None, tmpdir: Path | None = None, cwd: Path | None = None, writable: Path | None = None
+) -> tuple[list[Path], list[str]]:
+    """(the directories hide_dirs_file() lists that exist, resolved; the entries that do not exist). No file, no
+    directories. The arguments are what a job cannot run without. Raises ValueError, worded '<file>:<line>: <why>',
+    when the file cannot be read, when an entry is not an absolute path, when it exists and is not a directory, or
+    when it holds one of the arguments: skipping it would leave in view what the user meant to hide."""
+    file = hide_dirs_file()
+    try:
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return [], []
+    except OSError as e:
+        raise ValueError(f"{file}: cannot read the list of directories to hide: {e.strerror}") from None
+    needed = (
+        (state, "the vendor's state directory"),
+        (tmpdir, "xv's temporary directory"),
+        (cwd, "the job's directory"),
+        (writable, "the --write directory"),
+    )
+    hidden: list[Path] = []
+    missing: list[str] = []
+    for n, line in enumerate(lines, 1):
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
             continue
         if not os.path.isabs(raw):
-            raise ValueError(f"{HIDE_DIRS_ENV}: {raw!r} is not an absolute path")
-        p = Path(raw).resolve()
-        if p.is_dir():
-            out.append(p)
-        elif p.exists():
-            raise ValueError(f"{HIDE_DIRS_ENV}: {raw} is not a directory; list the directory that holds it")
-    return out
+            raise ValueError(f"{file}:{n}: {raw!r} is not an absolute path")
+        d = Path(raw).resolve()
+        if not d.exists():
+            missing.append(raw)
+            continue
+        if not d.is_dir():
+            raise ValueError(f"{file}:{n}: {raw} is not a directory; list the directory that holds it")
+        for path, role in needed:
+            if path is not None and path.resolve().is_relative_to(d):
+                raise ValueError(f"{file}:{n}: {d} would hide {path}, {role}")
+        hidden.append(d)
+    return hidden, missing
 
 
 def _hide_secrets(home: Path, own_state: Path | None) -> list[str]:
@@ -543,18 +576,7 @@ def _bwrap(
         hide_last += ["--ro-bind", "/dev/null", str(xauth_gone)]
     # The user's own list goes last, on top of every bind above, so that none of them brings a listed directory
     # back. A listed directory that holds something the job cannot run without is refused instead.
-    user_hide = []
-    needed = (
-        (state, "the vendor's state directory"),
-        (tmpdir, "xv's temporary directory"),
-        (cwd, "the job's directory"),
-        (writable, "the --write directory"),
-    )
-    for d in _user_hide_dirs():
-        for path, role in needed:
-            if path is not None and path.resolve().is_relative_to(d):
-                raise ValueError(f"{HIDE_DIRS_ENV}: {d} would hide {path}, {role}")
-        user_hide += ["--tmpfs", str(d)]
+    user_hide = [a for d in user_hide_dirs(state, tmpdir, cwd, writable)[0] for a in ("--tmpfs", str(d))]
     return [
         "bwrap",
         "--ro-bind",

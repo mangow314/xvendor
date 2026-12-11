@@ -250,12 +250,11 @@ def test_scrub_env():
         "OAUTH_THING": "f",
         "XAUTHORITY": "/x/cookie",  # the vendor is not told where the X11 cookie is
         "XV_DATA": "/d",
-        "XV_HIDE_DIRS": "/a:/b",  # has to reach the round, which runs in a pane or in the background
         "CODEX_HOME": "/c",
         "LC_ALL": "C",
         "EDITOR": "nvim",
     }
-    assert set(runner.scrub_env(environ)) == {"PATH", "XV_DATA", "XV_HIDE_DIRS", "CODEX_HOME", "LC_ALL", "EDITOR"}
+    assert set(runner.scrub_env(environ)) == {"PATH", "XV_DATA", "CODEX_HOME", "LC_ALL", "EDITOR"}
 
 
 def test_scrub_env_drops_git_config_family():

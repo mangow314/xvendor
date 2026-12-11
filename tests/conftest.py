@@ -72,6 +72,25 @@ def tmp_root(tmp_path, monkeypatch):
     return root
 
 
+@pytest.fixture(autouse=True)
+def own_config_home(tmp_path, monkeypatch):
+    """xv reads the user's list of directories to hide from $XDG_CONFIG_HOME: keep the host's file out of every test."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
+
+@pytest.fixture
+def hide_dirs(own_config_home):
+    """hide_dirs("/a", "# why", "/b") writes those lines to the file xv reads the list from; returns the file."""
+
+    def write(*lines) -> Path:
+        file = isolation.hide_dirs_file()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        return file
+
+    return write
+
+
 @pytest.fixture
 def fixture_path():
     """fixture_path("codex-done") -> tests/fixtures/codex-done.jsonl"""

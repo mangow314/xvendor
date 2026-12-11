@@ -114,6 +114,7 @@ def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, t
     assert isolation.tmp_cwd_error(tmp_path, tmp_path / "t") is None  # outside /tmp nothing is put back
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="mknod of a socket needs root outside Linux; the check is bwrap's")
 def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp_root):
     fake_codex_home(tmp_path, monkeypatch)
     cwd = tmp_root / "job"
@@ -128,6 +129,20 @@ def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp
         wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
     with pytest.raises(ValueError, match="holds the unix socket"):
         wrap("codex", ["codex"], tmp_path / "t", cwd=cwd / "a" / "b")  # the socket directory itself
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any directory")
+def test_cwd_under_tmp_with_an_unlistable_dir_is_refused(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    cwd = tmp_root / "job"
+    locked = cwd / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0o311)  # can be entered, so a socket with a known name in it could be connected to
+    try:
+        with pytest.raises(ValueError, match="could not look for unix sockets"):
+            wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    finally:
+        locked.chmod(0o755)
     # the same directory outside /tmp is part of the read-only root as before
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

@@ -231,7 +231,8 @@ bubblewrap (`bwrap`) layout:
   back would put back everything else in it. It also refuses a job directory
   under `/tmp` that has a unix socket anywhere inside it (`/tmp/.X11-unix`,
   say, or a scratch directory where a test server listens) and names the
-  socket. The check runs when the job starts and before each round; a socket
+  socket; a job directory with a subdirectory `xv` cannot list is refused
+  too, because `xv` cannot tell what is in it. The check runs when the job starts and before each round; a socket
   that appears in the job directory after that is within the vendor's reach.
   codex's sandbox creates `/tmp/codex-daemon-<uid>` before every shell
   command, and in the private `/tmp` it can. (While `/tmp` was the host's,

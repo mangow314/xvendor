@@ -212,7 +212,12 @@ def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
             f"back into it, not {TMP} itself or a directory that holds everyone's temporary files; use a subdirectory"
         )
     # a socket directory of the host (X11, tmux, a codex app-server), or a directory above one, must not come back
-    if found := _socket_under(cwd):
+    try:
+        found = _socket_under(cwd)
+    except OSError as e:
+        # a directory that can be entered but not listed can still hold a socket with a known name
+        return f"{cwd} cannot be the job's directory: xv could not look for unix sockets in it: {e}"
+    if found:
         return (
             f"{cwd} cannot be the job's directory: it holds the unix socket {found}, which the vendor could "
             f"connect to once xv puts the directory back into the sandbox's private {TMP}"
@@ -221,13 +226,12 @@ def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
 
 
 def _socket_under(top: Path) -> str | None:
-    """The path of a unix socket somewhere under top, or None. A directory that cannot be listed is skipped: the
-    vendor runs as the same user and cannot enter it either."""
+    """The path of a unix socket somewhere under top, or None. Raises OSError for a directory it cannot list."""
     stack = [str(top)]
     while stack:
         try:
             entries = list(os.scandir(stack.pop()))
-        except OSError:
+        except FileNotFoundError:  # gone since its parent was listed
             continue
         for e in entries:
             if e.is_dir(follow_symlinks=False):

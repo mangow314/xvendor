@@ -108,6 +108,7 @@ def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, t
         with pytest.raises(ValueError, match="cannot be the job's directory"):
             wrap("codex", ["codex"], shared / "xv-codex-1", cwd=cwd)
         assert "cannot be the job's directory" in isolation.tmp_cwd_error(cwd, shared)
+    assert "cannot be the job's directory" in isolation.tmp_cwd_error(tmp_root, tmp_path / "t")  # TMPDIR elsewhere
     assert str(shared / "job") in wrap("codex", ["codex"], shared / "xv-codex-1", cwd=shared / "job")
     assert isolation.tmp_cwd_error(shared / "job", shared) is None
     assert isolation.tmp_cwd_error(tmp_path, tmp_path / "t") is None  # outside /tmp nothing is put back
@@ -115,14 +116,18 @@ def test_cwd_that_is_tmp_or_holds_the_tmpdir_is_refused(tmp_path, monkeypatch, t
 
 def test_cwd_under_tmp_with_a_socket_in_it_is_refused(tmp_path, monkeypatch, tmp_root):
     fake_codex_home(tmp_path, monkeypatch)
-    cwd = tmp_root / "x11"
-    (cwd / "deeper").mkdir(parents=True)
-    # socket inodes without a listener: the sandbox some of these tests run in refuses socket(AF_UNIX)
-    os.mknod(cwd / "deeper" / "s", stat.S_IFSOCK | 0o600)
-    assert str(cwd) in wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)  # only the top level is looked at
-    os.mknod(cwd / "X0", stat.S_IFSOCK | 0o600)
-    with pytest.raises(ValueError, match="holds the unix socket X0"):
+    cwd = tmp_root / "job"
+    (cwd / "a" / "b").mkdir(parents=True)
+    (cwd / "a" / "file").write_text("x")
+    os.symlink("/dev/null", cwd / "a" / "link")
+    os.mkfifo(cwd / "a" / "fifo")
+    assert str(cwd) in wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    # a socket inode without a listener: the sandbox some of these tests run in refuses socket(AF_UNIX)
+    os.mknod(cwd / "a" / "b" / "X0", stat.S_IFSOCK | 0o600)
+    with pytest.raises(ValueError, match=f"holds the unix socket {cwd}/a/b/X0"):
         wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    with pytest.raises(ValueError, match="holds the unix socket"):
+        wrap("codex", ["codex"], tmp_path / "t", cwd=cwd / "a" / "b")  # the socket directory itself
     # the same directory outside /tmp is part of the read-only root as before
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -161,16 +166,17 @@ def test_home_socket_dirs_masked_when_they_exist(tmp_path, monkeypatch, tmp_root
     argv = wrap("codex", ["codex"], tmp_path / "t")
     assert not any(str(d) in argv for d in dirs)  # nothing is created on the host to mount on
     assert not any(d.exists() for d in dirs)
-    for d in dirs[:-1]:
+    for d in dirs:
         d.mkdir(parents=True)
-    dirs[-1].parent.mkdir(parents=True)
-    dirs[-1].write_text("a file, not a directory")
+    a_file = home / ".config" / "vivaldi" / "NativeMessagingHosts"
+    a_file.parent.mkdir()
+    a_file.write_text("a file, not a directory")
     (home / ".config" / "microsoft-edge" / "Default").mkdir()
     argv = wrap("codex", ["codex"], tmp_path / "t")
-    for d in dirs[:-1]:
+    for d in dirs:
         at = seq_at(argv, "--tmpfs", str(d))
         assert len(at) == 1 and at[0] < seq_at(argv, "--bind", str(state), str(state))[0]
-    assert str(dirs[-1]) not in argv
+    assert str(a_file) not in argv
     assert str(home / ".config" / "microsoft-edge" / "Default") not in argv
 
 

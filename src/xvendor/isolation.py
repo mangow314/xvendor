@@ -211,16 +211,33 @@ def tmp_cwd_error(cwd: Path, tmpdir: Path) -> str | None:
             f"{cwd} cannot be the job's directory: {TMP} is private inside the sandbox, and xv puts one job directory "
             f"back into it, not {TMP} itself or a directory that holds everyone's temporary files; use a subdirectory"
         )
-    # a socket directory of the host (X11, tmux, a codex app-server) must not come back as the job's directory
-    try:
-        sockets = sorted(e.name for e in os.scandir(cwd) if stat.S_ISSOCK(e.stat(follow_symlinks=False).st_mode))
-    except OSError as e:
-        return f"{cwd} cannot be the job's directory: {e}"
-    if sockets:
+    # a socket directory of the host (X11, tmux, a codex app-server), or a directory above one, must not come back
+    if found := _socket_under(cwd):
         return (
-            f"{cwd} cannot be the job's directory: it holds the unix socket {sockets[0]}, which the vendor could "
+            f"{cwd} cannot be the job's directory: it holds the unix socket {found}, which the vendor could "
             f"connect to once xv puts the directory back into the sandbox's private {TMP}"
         )
+    return None
+
+
+def _socket_under(top: Path) -> str | None:
+    """The path of a unix socket somewhere under top, or None. A directory that cannot be listed is skipped: the
+    vendor runs as the same user and cannot enter it either."""
+    stack = [str(top)]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                stack.append(e.path)
+            elif not e.is_file(follow_symlinks=False) and not e.is_symlink():
+                try:
+                    if stat.S_ISSOCK(e.stat(follow_symlinks=False).st_mode):
+                        return e.path
+                except OSError:  # gone since the listing
+                    continue
     return None
 
 

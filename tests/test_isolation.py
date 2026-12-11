@@ -1405,7 +1405,8 @@ def test_real_bwrap_hides_home_socket_dirs(host_dir, monkeypatch):
 
 @needs_bwrap
 def test_real_bwrap_hides_user_listed_dirs_and_xauthority(host_dir, monkeypatch):
-    home, tmp = _agy_token_home(host_dir, monkeypatch)
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
+    home = Path(os.environ["HOME"])
     state = home / ".gemini" / "antigravity-cli"
     daemon, in_state = host_dir("daemon"), state / "extra"
     in_state.mkdir()

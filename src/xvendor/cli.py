@@ -255,13 +255,18 @@ def cmd_show(store: JobStore, args) -> int:
     path = store.round_dir(job, n) / "response.md"
     if not path.is_file():
         raise Fail(f"round {n} has no response: {path}")
-    # meta holds only the latest round's error
-    if n == meta["round"] and meta["status"] != "done" and (error := meta.get("error")):
-        print(f"xv: round {n} {meta['status']}: {error}", file=sys.stderr)
+    # meta holds only the latest round's status, rc and error; an earlier round's outcome is not recorded
+    ok = True
+    if n == meta["round"] and meta["status"] != "done":
+        ok = False
+        rc = "" if meta.get("rc") is None else f" (rc {meta['rc']})"
+        print(f"xv: round {n} {meta['status']}{rc}", file=sys.stderr)
+        if error := meta.get("error"):
+            print(f"xv: round {n} {meta['status']}: {error}", file=sys.stderr)
     if nested := meta.get("nested_git"):
         print("xv: nested git repositories (remove before any git command): " + shown(nested), file=sys.stderr)
     sys.stdout.write(path.read_text(encoding="utf-8"))
-    return 0
+    return 0 if ok else 1
 
 
 def cmd_list(store: JobStore, args) -> int:

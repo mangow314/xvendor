@@ -19,6 +19,10 @@ SECRET_ENV = re.compile(r"(?i)key|token|secret|passw|cred|auth")
 KEEP_ENV = ("XV_DATA", "XV_PANE", "CODEX_HOME", "PATH", "HOME", "TMPDIR", "TERM", "LANG", "TMUX", "TMUX_PANE")
 
 
+class NotStarted(Exception):
+    """run_round stopped before it started the vendor CLI: the sandbox command line could not be built."""
+
+
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """Drop variables whose name looks like a credential; vendors log in through files, not env.
 
@@ -70,7 +74,7 @@ def run_round(
             msg = str(e)
             (rd / "stderr.log").write_text(msg + "\n", encoding="utf-8")
             final = {"status": "failed", "run_pid": None, "run_pgid": None, "error": msg}
-            raise
+            raise NotStarted(msg) from e
         lines: list[str] = []
         with open(rd / "stderr.log", "wb") as err, open(rd / "events.jsonl", "wb") as out:
             proc = subprocess.Popen(

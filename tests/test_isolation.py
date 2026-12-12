@@ -843,10 +843,18 @@ def test_user_listed_dirs_and_the_write_dir(tmp_path, monkeypatch, hide_dirs):
     fake_codex_home(tmp_path, monkeypatch)
     wt, _ = make_worktree(tmp_path)
     (wt / "sub").mkdir()
-    hide_dirs(wt / "sub")
-    argv = wrap("codex", ["codex"], tmp_path / "t", wt)
-    assert seq_at(argv, "--tmpfs", str(wt / "sub"))[0] > seq_at(argv, "--bind", str(wt), str(wt))[0]
-    hide_dirs(wt)
+    lost = "the --write directory; what the vendor writes there would be lost"
+    # a tmpfs inside the write dir would let the round end as done with the vendor's files there gone; an entry
+    # that does not exist yet is refused as well, or the vendor making it would break the next round
+    for inside in (wt / "sub", wt / "not-made-yet"):
+        file = hide_dirs("# daemons", inside)
+        with pytest.raises(ValueError) as e:
+            wrap("codex", ["codex"], tmp_path / "t", wt)
+        assert str(e.value) == f"{file}:2: {inside} is inside {wt}, {lost}"
+        # a read-only job in the same directory has nothing to lose: the entry is hidden, or skipped while missing
+        argv = wrap("codex", ["codex"], tmp_path / "t", cwd=wt)
+        assert len(seq_at(argv, "--tmpfs", str(inside))) == (1 if inside.exists() else 0)
+    hide_dirs(wt)  # the write directory itself keeps its own message
     with pytest.raises(ValueError, match=f":1: {wt} would hide {wt}, the --write directory"):
         wrap("codex", ["codex"], tmp_path / "t", wt)
 

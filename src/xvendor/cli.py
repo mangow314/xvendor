@@ -443,8 +443,8 @@ def _doctor(vendor: str) -> tuple[str | None, int]:
         job = store.create(vendor, d, DOCTOR_TIMEOUT, True, None, DOCTOR_PROMPT, None, pidns)
         try:
             status = runner.run_round(store, job, 1, vendor_for(vendor), popen_env=runner.scrub_env(os.environ))
-        except (isolation.UnsupportedPlatform, ValueError, RuntimeError) as e:
-            return str(e), 0  # the sandbox line could not be built; nothing was started
+        except runner.NotStarted as e:
+            return str(e), 0  # the sandbox line could not be built; an error after the vendor started is not caught
         meta = store.meta(job)
         secs = meta.get("secs") or 0
         if status == "done":
@@ -471,8 +471,9 @@ def cmd_doctor(store: JobStore, args) -> int:
         file = isolation.hide_dirs_file()
         try:
             hidden, missing = isolation.user_hide_dirs()
-        except ValueError:
-            pass  # every vendor line above already ends with the reason
+        except ValueError as e:
+            # a vendor line above carries the reason only when that vendor got as far as its round
+            print(f"extra hidden directories: error: {e}")
         else:
             if not file.exists():
                 found = f"none ({file} does not exist)"

@@ -12,6 +12,7 @@ import pytest
 
 from xvendor import cli, isolation, runner
 from xvendor.jobs import JOB_ID_RE, JobStore
+from xvendor.vendors.codex import CodexVendor
 
 needs_bwrap = pytest.mark.usefixtures("real_bwrap")
 # the user's list of directories to hide is applied by bwrap, so xv reads it on Linux only
@@ -483,10 +484,36 @@ def test_doctor_reports_vendor_error(xv, fixture_path):
     assert "This content was flagged" in proc.stdout
 
 
-def test_doctor_missing_cli(xv_no_round):
+def test_doctor_missing_cli(xv_no_round, hide_dirs):
     proc = xv_no_round("doctor", "agy", PATH="/usr/bin:/bin")
     assert proc.returncode == 1
     assert re.fullmatch(r"agy    FAIL  0s  agy not found on PATH\n" + HIDE_LINE, proc.stdout)
+    # this vendor stopped before reading the user's list: the last line is the only place a broken one shows
+    file = hide_dirs("# daemons", "relative/dir")
+    proc = xv_no_round("doctor", "agy", PATH="/usr/bin:/bin")
+    bad = f"extra hidden directories: error: {file}:2: 'relative/dir' is not an absolute path\n"
+    assert (proc.returncode, proc.stdout, proc.stderr) == (
+        1,
+        "agy    FAIL  0s  agy not found on PATH\n" + (bad if sys.platform == "linux" else ""),
+        "",
+    )
+
+
+def test_doctor_lets_an_error_after_the_vendor_started_through(fake_home, fakes_dir, fixture_path, monkeypatch):
+    # only a round that never started the vendor is a one-line FAIL about the sandbox
+    monkeypatch.setattr(isolation, "check", lambda vendor: None)
+    monkeypatch.setattr(isolation, "pidns_error", lambda: None)
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv))
+    monkeypatch.setenv("PATH", f"{fakes_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("XV_FAKE_FIXTURE", str(fixture_path("codex-done")))
+
+    class Broken(CodexVendor):
+        def result(self, lines):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "vendor_for", lambda name: Broken())
+    with pytest.raises(RuntimeError, match="^boom$"):
+        cli._doctor("codex")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="xv reads the list of directories to hide on Linux only")
@@ -545,11 +572,12 @@ def test_doctor_prints_what_the_hide_dirs_file_adds(tmp_path, monkeypatch, capsy
     assert (
         last_line() == f"extra hidden directories: 2 from {file}: {a}, {b}; listed but not found: {tmp_path / 'typo'}"
     )
-    # a file xv cannot apply: the vendor lines say why, and no line claims anything is hidden
+    # a file xv cannot apply: the last line says why whether or not a vendor line does, and claims nothing hidden
     hide_dirs("relative")
-    monkeypatch.setattr(cli, "_doctor", lambda vendor: (f"{file}:1: 'relative' is not an absolute path", 0))
+    why = f"{file}:1: 'relative' is not an absolute path"
+    monkeypatch.setattr(cli, "_doctor", lambda vendor: (why, 0))
     assert cli.cmd_doctor(None, args) == 1
-    assert capsys.readouterr().out == f"codex  FAIL  0s  {file}:1: 'relative' is not an absolute path\n"
+    assert capsys.readouterr().out == f"codex  FAIL  0s  {why}\nextra hidden directories: error: {why}\n"
 
 
 def test_list_empty(xv_no_round):

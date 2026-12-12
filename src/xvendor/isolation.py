@@ -196,7 +196,9 @@ def user_hide_dirs(
     """(the directories hide_dirs_file() lists that exist, resolved; the entries that do not exist). No file, no
     directories. The arguments are what a job cannot run without. Raises ValueError, worded '<file>:<line>: <why>',
     when the file cannot be read, when an entry is not an absolute path, when it exists and is not a directory, or
-    when it holds one of the arguments: skipping it would leave in view what the user meant to hide."""
+    when it holds one of the arguments: skipping it would leave in view what the user meant to hide. An entry
+    inside writable is refused too, existing or not: the round would end as done with what the vendor wrote
+    there gone."""
     file = hide_dirs_file()
     try:
         lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -219,6 +221,10 @@ def user_hide_dirs(
         if not os.path.isabs(raw):
             raise ValueError(f"{file}:{n}: {raw!r} is not an absolute path")
         d = Path(raw).resolve()
+        if writable is not None and d != (w := writable.resolve()) and d.is_relative_to(w):
+            raise ValueError(
+                f"{file}:{n}: {d} is inside {writable}, the --write directory; what the vendor writes there would be lost"
+            )
         if not d.exists():
             missing.append(raw)
             continue

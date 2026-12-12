@@ -206,7 +206,9 @@ bubblewrap (`bwrap`) layout:
   needs and `xv start` stops with the bwrap error. Either run the container with
   `--security-opt systempaths=unconfined`, or set `XV_NO_PIDNS=1` to run read-only jobs without a
   pid namespace: leftover background processes then outlive the round, host processes are visible
-  under `/proc`, and `--write` is refused.
+  under `/proc`, and `--write` is refused. Through `/proc/<pid>/root` of a host process that runs
+  as you, the vendor then sees the files that process sees, so everything `xv` hides (credentials,
+  `/run`, `/tmp`, the directories you listed yourself) can be read around.
 - **`/tmp` is private.** Inside the sandbox `/tmp` is an empty in-memory
   folder, writable, and gone when the round ends. A read-only mount does not
   stop `connect()` to a path-based unix socket, and programs on your machine
@@ -264,20 +266,28 @@ bubblewrap (`bwrap`) layout:
   and lines that start with `#` are skipped. No file means nothing extra is
   hidden. Each listed directory that exists becomes an empty in-memory
   folder inside the sandbox, on top of everything else (also when it lies
-  inside the `--write` directory or the vendor's state directory); one that
-  does not exist is skipped. `xv` reads the file itself on every `start`,
+  inside the vendor's state directory, or inside the job's directory of a
+  read-only job); one that does not exist is skipped. What is hidden is the
+  path: a listed directory that is also mounted or bind-mounted somewhere
+  else stays visible through that other path.
+  `xv` reads the file itself on every `start`,
   `ask` and `doctor` and again when the round begins, so it applies
   whatever environment `xv` is called from. An entry `xv` cannot apply is
   an error, not a skipped line: one that is not an absolute path (`~` is
   not expanded), one that names something that is not a directory (list
-  the directory that holds the socket, not the socket), or one that would
+  the directory that holds the socket, not the socket), one that would
   hide the job's directory, the `--write` directory, the vendor's state
-  directory or the round's temporary directory. The message names the file
+  directory or the round's temporary directory, or one that lies inside
+  the `--write` directory, whether it exists yet or not (what the vendor
+  writes there would land in the in-memory folder and be gone when the
+  round ends, while the round still ends as `done`).
+  The message names the file
   and the line, for example
   `xv: /home/you/.config/xvendor/hide-dirs:3: 'srv/run' is not an absolute path`:
   `xv start` and `xv ask` print it and exit with status 2 before they make
-  a job or a round; `xv doctor` prints it as the reason on each vendor's
-  `FAIL` line; a round already started when the file went wrong ends as
+  a job or a round; `xv doctor` prints it on its last line, and as the
+  reason on the `FAIL` line of each vendor that got as far as its round;
+  a round already started when the file went wrong ends as
   `failed` with the message in `stderr.log` and in `xv wait`. To see what
   the file adds, run `xv doctor`: its last line lists the directories
   hidden because of it and the entries it did not find, or says that the
@@ -300,7 +310,13 @@ bubblewrap (`bwrap`) layout:
   `~/.config/gcloud`, `~/.docker/config.json`, `~/.password-store`,
   `~/.claude.json`, `~/.claude/projects`, `~/.codex/sessions`,
   `~/.codex/history.jsonl`, `~/.Xauthority` and the file `$XAUTHORITY` names
-  when that is set (the X11 cookie, which lets a program use your display;
+  when that is set (the X11 cookie, which an X server that checks
+  authorization asks a program for before it lets it use your display;
+  hiding the file does nothing against a server that does not ask for it:
+  an Xwayland started without `-auth` accepts any program that runs as
+  you, so what keeps the vendor off it is that its socket is out of reach,
+  which holds for a socket file under `/tmp` and not for an abstract
+  socket, as described above;
   a file under `/run` or `/tmp` is already gone with those, and is blanked
   out as well when a directory `xv` puts back holds it), on macOS the Chrome, Chromium, Brave, Firefox
   and Bitwarden CLI folders under `~/Library/Application Support` and

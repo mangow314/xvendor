@@ -211,6 +211,132 @@ def test_home_socket_dirs_masked_when_they_exist(tmp_path, monkeypatch, tmp_root
     assert str(home / ".config" / "microsoft-edge" / "Default") not in argv
 
 
+def test_xauthority_is_masked_like_a_credential(tmp_path, monkeypatch, tmp_root):
+    home, state = fake_codex_home(tmp_path, monkeypatch)
+    monkeypatch.delenv("XAUTHORITY", raising=False)
+    default = home / ".Xauthority"
+    default.write_text("COOKIE")
+
+    def masks(path, **kw):
+        return seq_at(wrap("codex", ["codex"], tmp_path / "t", **kw), "--ro-bind", "/dev/null", str(path))
+
+    assert len(masks(default)) == 1
+    monkeypatch.setenv("XAUTHORITY", str(default))
+    assert len(masks(default)) == 1  # named twice, masked once
+    elsewhere = home / ".cache" / "xauth_1"
+    elsewhere.parent.mkdir()
+    monkeypatch.setenv("XAUTHORITY", str(elsewhere))
+    assert not masks(elsewhere)  # nothing is created on the host to mount on
+    assert not elsewhere.exists()
+    elsewhere.write_text("COOKIE")
+    assert len(masks(elsewhere)) == 1 and len(masks(default)) == 1
+    link = home / "link"
+    link.symlink_to(elsewhere)
+    monkeypatch.setenv("XAUTHORITY", str(link))
+    assert len(masks(elsewhere)) == 1 and not masks(link)
+    # only a file is taken from the variable: a directory there would blank out whatever it happens to name
+    monkeypatch.setenv("XAUTHORITY", str(home))
+    assert str(home) not in wrap("codex", ["codex"], tmp_path / "t")
+    # under the private /tmp it is gone already, unless the job's directory brings it back
+    cwd = tmp_root / "job"
+    cwd.mkdir()
+    in_tmp = cwd / "xauth_2"
+    in_tmp.write_text("COOKIE")
+    monkeypatch.setenv("XAUTHORITY", str(in_tmp))
+    assert not masks(in_tmp)
+    link.unlink()
+    link.symlink_to(in_tmp)
+    monkeypatch.setenv("XAUTHORITY", str(link))
+    assert not masks(in_tmp)  # where the link leads is what counts
+    argv = wrap("codex", ["codex"], tmp_path / "t", cwd=cwd)
+    at = seq_at(argv, "--ro-bind", "/dev/null", str(in_tmp))
+    assert len(at) == 1 and at[0] > seq_at(argv, "--ro-bind", str(cwd), str(cwd))[0]
+    # xv's own temporary directory comes back too
+    argv = wrap("codex", ["codex"], cwd)
+    at = seq_at(argv, "--ro-bind", "/dev/null", str(in_tmp))
+    assert len(at) == 1 and at[0] > seq_at(argv, "--bind", str(cwd), str(cwd))[0]
+
+
+def test_xauthority_under_run_is_left_to_the_tmpfs_there(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    in_run = next((p for p in sorted(Path("/run").glob("*")) if p.is_file() and not p.is_symlink()), None)
+    if in_run is None:
+        pytest.skip("no regular file directly under /run to stand in for the cookie")
+    monkeypatch.setenv("XAUTHORITY", str(in_run))
+    argv = wrap("codex", ["codex"], tmp_path / "t")
+    assert seq_at(argv, "--tmpfs", "/run") and str(in_run) not in argv
+
+
+def test_hide_dirs_file_follows_xdg_config_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    assert isolation.hide_dirs_file() == tmp_path / "cfg" / "xvendor" / "hide-dirs"
+    for unset in ("", "relative/cfg"):  # a relative one would be looked up in the job's directory
+        monkeypatch.setenv("XDG_CONFIG_HOME", unset)
+        assert isolation.hide_dirs_file() == tmp_path / "home" / ".config" / "xvendor" / "hide-dirs"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert isolation.hide_dirs_file() == tmp_path / "home" / ".config" / "xvendor" / "hide-dirs"
+
+
+def test_user_listed_dirs_are_hidden_on_top_of_every_bind(tmp_path, monkeypatch, tmp_root, hide_dirs):
+    home, state = fake_codex_home(tmp_path, monkeypatch)
+    tmpdir = tmp_path / "t"
+    no_file = wrap("codex", ["codex"], tmpdir)
+    assert isolation.user_hide_dirs() == ([], [])
+    hide_dirs("", "# nothing listed yet", "   ")
+    assert wrap("codex", ["codex"], tmpdir) == no_file
+    plain, real, in_state, missing = home / "daemon", home / "real", state / "extra", home / "missing"
+    for d in (plain, real, in_state):
+        d.mkdir()
+    (home / "link").symlink_to(real)
+    hide_dirs("# sockets xv does not know about", plain, "", f"  {missing}  ", home / "link", in_state)
+    assert isolation.user_hide_dirs() == ([plain, real, in_state], [str(missing)])
+    argv = wrap("codex", ["codex"], tmpdir)
+    last_bind = seq_at(argv, "--bind", str(tmpdir), str(tmpdir))[0]
+    assert last_bind > seq_at(argv, "--bind", str(state), str(state))[0]
+    for d in (plain, real, in_state):
+        at = seq_at(argv, "--tmpfs", str(d))
+        assert len(at) == 1 and at[0] > last_bind  # a bind after it would bring the directory back
+    assert str(missing) not in argv and str(home / "link") not in argv
+    assert not missing.exists()  # nothing is created on the host to mount on
+    assert argv[: last_bind + 3] + argv[last_bind + 9 :] == no_file  # the rest of the line is what it was
+    # the list comes from the file alone: no environment variable adds to it
+    monkeypatch.setenv("XV_HIDE_DIRS", str(tmp_path))
+    assert wrap("codex", ["codex"], tmpdir) == argv
+
+
+def test_user_listed_dirs_refuse_what_would_not_be_hidden_or_breaks_the_job(tmp_path, monkeypatch, tmp_root, hide_dirs):
+    home, state = fake_codex_home(tmp_path, monkeypatch)
+    tmpdir, cwd = tmp_path / "t", tmp_path / "job"
+    tmpdir.mkdir()
+    cwd.mkdir()
+
+    def refused(entry) -> str:
+        file = hide_dirs("# a comment and a missing entry come first", home / "missing", entry)
+        with pytest.raises(ValueError) as e:
+            wrap("codex", ["codex"], tmpdir, cwd=cwd)
+        assert str(e.value).startswith(f"{file}:3: ")  # the file and the line to fix
+        return str(e.value)
+
+    assert refused("daemon").endswith(":3: 'daemon' is not an absolute path")
+    assert refused("~/daemon").endswith(":3: '~/daemon' is not an absolute path")
+    a_socket_or_file = home / "ctl"
+    a_socket_or_file.write_text("x")
+    assert refused(a_socket_or_file).endswith(
+        f"{a_socket_or_file} is not a directory; list the directory that holds it"
+    )
+    assert refused(state).endswith(f"would hide {state}, the vendor's state directory")
+    assert refused(home).endswith(f"would hide {state}, the vendor's state directory")
+    assert refused(tmpdir).endswith(f"would hide {tmpdir}, xv's temporary directory")
+    assert refused(cwd).endswith(f"would hide {cwd}, the job's directory")
+    # a list xv cannot read is not an empty list
+    file = hide_dirs()
+    file.unlink()
+    file.mkdir()
+    with pytest.raises(ValueError, match=f"^{re.escape(str(file))}: cannot read the list of directories to hide: "):
+        wrap("codex", ["codex"], tmpdir, cwd=cwd)
+
+
 def test_codex_without_pidns_drops_unshare_pid(tmp_path, monkeypatch):
     fake_codex_home(tmp_path, monkeypatch)
     assert "--unshare-pid" in wrap("codex", ["codex"], tmp_path / "t")
@@ -713,6 +839,32 @@ def test_write_argv_binds_dir(tmp_path, monkeypatch):
 
 
 @needs_git
+def test_user_listed_dirs_and_the_write_dir(tmp_path, monkeypatch, hide_dirs):
+    fake_codex_home(tmp_path, monkeypatch)
+    wt, _ = make_worktree(tmp_path)
+    (wt / "sub").mkdir()
+    hide_dirs(wt / "sub")
+    argv = wrap("codex", ["codex"], tmp_path / "t", wt)
+    assert seq_at(argv, "--tmpfs", str(wt / "sub"))[0] > seq_at(argv, "--bind", str(wt), str(wt))[0]
+    hide_dirs(wt)
+    with pytest.raises(ValueError, match=f":1: {wt} would hide {wt}, the --write directory"):
+        wrap("codex", ["codex"], tmp_path / "t", wt)
+
+
+@needs_git
+def test_xauthority_under_tmp_is_masked_when_the_write_dir_or_its_repo_brings_it_back(tmp_path, monkeypatch, tmp_root):
+    fake_codex_home(tmp_path, monkeypatch)
+    wt, gitdir = make_worktree(tmp_root)
+    common = gitdir.parent.parent
+    for cookie, bind in ((wt / "xauth", ["--bind", str(wt), str(wt)]), (common / "xauth", ["--ro-bind", str(common)])):
+        cookie.write_text("COOKIE")
+        monkeypatch.setenv("XAUTHORITY", str(cookie))
+        argv = wrap("codex", ["codex"], tmp_path / "t", wt, cwd=tmp_path)
+        at = seq_at(argv, "--ro-bind", "/dev/null", str(cookie))
+        assert len(at) == 1 and at[0] > seq_at(argv, *bind)[0]
+
+
+@needs_git
 def test_seatbelt_write_dir(tmp_path, monkeypatch):
     fake_agy_home(tmp_path, monkeypatch)
     on_darwin(tmp_path, monkeypatch)
@@ -721,6 +873,19 @@ def test_seatbelt_write_dir(tmp_path, monkeypatch):
     assert "W2" in params[str(wt)]
     assert params[str(wt / ".git")][0].startswith("R")
     assert not any(Path(p) == gitdir or gitdir in Path(p).parents for p in params)
+
+
+def test_seatbelt_hides_xauthority_and_leaves_user_listed_dirs_alone(tmp_path, monkeypatch, hide_dirs):
+    home, _ = fake_agy_home(tmp_path, monkeypatch)
+    on_darwin(tmp_path, monkeypatch)
+    monkeypatch.delenv("XAUTHORITY", raising=False)
+    (home / ".Xauthority").write_text("COOKIE")
+    (home / "daemon").mkdir()
+    # Seatbelt already denies every unix socket outside the writable dirs, so the list is for bwrap only
+    hide_dirs(home / "daemon")
+    params = seatbelt_params(wrap("agy", ["agy"], tmp_path / "t"))
+    assert params[str(home / ".Xauthority")][0].startswith("S")
+    assert str(home / "daemon") not in params
 
 
 def test_seatbelt_symlinked_entry_protects_link_and_target(tmp_path, monkeypatch):
@@ -1261,6 +1426,40 @@ def test_real_bwrap_hides_home_socket_dirs(host_dir, monkeypatch):
     finally:
         for s in listeners:
             s.close()
+
+
+@needs_bwrap
+def test_real_bwrap_hides_user_listed_dirs_and_xauthority(host_dir, monkeypatch, hide_dirs):
+    _, tmp = _agy_token_home(host_dir, monkeypatch)
+    home = Path(os.environ["HOME"])
+    state = home / ".gemini" / "antigravity-cli"
+    daemon, in_state = host_dir("daemon"), state / "extra"
+    in_state.mkdir()
+    (in_state / "f").write_text("x")
+    cookies = [home / ".Xauthority", host_dir("x") / "cookie"]
+    for c in cookies:
+        c.write_text("COOKIE")
+    monkeypatch.setenv("XAUTHORITY", str(cookies[1]))
+    listener = listening_socket(daemon / "ctl")
+    try:
+        code = CONNECT + (
+            "import os, stat\n"
+            f"print(os.listdir({str(daemon)!r}), connect({str(daemon / 'ctl')!r}), os.listdir({str(in_state)!r}))\n"
+            f"for c in {[str(c) for c in cookies]!r}: s = os.stat(c); print(stat.S_ISCHR(s.st_mode), s.st_size)\n"
+        )
+
+        def seen() -> list[str]:
+            proc = subprocess.run(wrap("agy", [sys.executable, "-c", code], tmp), capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stderr
+            return proc.stdout.splitlines()
+
+        assert seen() == ["['ctl'] connected ['f']", "True 0", "True 0"]  # the cookies are hidden either way
+        hide_dirs(daemon, home / "missing", in_state)
+        assert seen() == ["[] FileNotFoundError []", "True 0", "True 0"]
+        assert (daemon / "ctl").exists() and (in_state / "f").read_text() == "x"  # host copies untouched
+        assert all(c.read_text() == "COOKIE" for c in cookies)
+    finally:
+        listener.close()
 
 
 @needs_bwrap

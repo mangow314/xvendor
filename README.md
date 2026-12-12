@@ -257,7 +257,33 @@ bubblewrap (`bwrap`) layout:
   `~/.var/app/*/.mozilla/native-messaging-hosts` (the Bitwarden desktop app
   listens in its own folder and in each browser's native-messaging folder;
   the list is `SOCKET_DIRS` in `src/xvendor/isolation.py`). A socket that
-  another program keeps elsewhere under your home directory is not covered.
+  another program keeps elsewhere is not covered unless you list its
+  directory yourself, in the file `~/.config/xvendor/hide-dirs`
+  (`$XDG_CONFIG_HOME/xvendor/hide-dirs` when that variable is set to an
+  absolute path): one absolute path of a directory per line; blank lines
+  and lines that start with `#` are skipped. No file means nothing extra is
+  hidden. Each listed directory that exists becomes an empty in-memory
+  folder inside the sandbox, on top of everything else (also when it lies
+  inside the `--write` directory or the vendor's state directory); one that
+  does not exist is skipped. `xv` reads the file itself on every `start`,
+  `ask` and `doctor` and again when the round begins, so it applies
+  whatever environment `xv` is called from. An entry `xv` cannot apply is
+  an error, not a skipped line: one that is not an absolute path (`~` is
+  not expanded), one that names something that is not a directory (list
+  the directory that holds the socket, not the socket), or one that would
+  hide the job's directory, the `--write` directory, the vendor's state
+  directory or the round's temporary directory. The message names the file
+  and the line, for example
+  `xv: /home/you/.config/xvendor/hide-dirs:3: 'srv/run' is not an absolute path`:
+  `xv start` and `xv ask` print it and exit with status 2 before they make
+  a job or a round; `xv doctor` prints it as the reason on each vendor's
+  `FAIL` line; a round already started when the file went wrong ends as
+  `failed` with the message in `stderr.log` and in `xv wait`. To see what
+  the file adds, run `xv doctor`: its last line lists the directories
+  hidden because of it and the entries it did not find, or says that the
+  file does not exist. Linux only; on macOS the Seatbelt profile already
+  denies unix sockets outside the writable directories and the file is not
+  read.
   Abstract unix sockets (a name in the network namespace, no file) are not
   covered either: the vendor needs the network, so the sandbox shares the
   host's network namespace, and hiding paths does nothing to them. An X
@@ -273,7 +299,10 @@ bubblewrap (`bwrap`) layout:
   `~/.config/chromium`, `~/.config/BraveSoftware`, `~/.config/Bitwarden CLI`,
   `~/.config/gcloud`, `~/.docker/config.json`, `~/.password-store`,
   `~/.claude.json`, `~/.claude/projects`, `~/.codex/sessions`,
-  `~/.codex/history.jsonl`, on macOS the Chrome, Chromium, Brave, Firefox
+  `~/.codex/history.jsonl`, `~/.Xauthority` and the file `$XAUTHORITY` names
+  when that is set (the X11 cookie, which lets a program use your display;
+  a file under `/run` or `/tmp` is already gone with those, and is blanked
+  out as well when a directory `xv` puts back holds it), on macOS the Chrome, Chromium, Brave, Firefox
   and Bitwarden CLI folders under `~/Library/Application Support` and
   `~/Library/Cookies`, plus per-project `.env` files:
   `~/projects/*/.env`, `~/projects/*/.env.*`, `~/projects/*/*/.env` and

@@ -51,6 +51,8 @@ SECRET_PATHS = (
     # Claude Code account state and conversation transcripts
     ".claude.json",
     ".claude/projects",
+    # the X11 cookie: with it a program can reach the display (keystrokes, screen); see also _xauthority
+    ".Xauthority",
     # codex conversation transcripts and prompt history
     ".codex/sessions",
     ".codex/history.jsonl",
@@ -95,6 +97,12 @@ SOCKET_DIRS = (
     ".var/app/*/config/*/NativeMessagingHosts",
     ".var/app/*/.mozilla/native-messaging-hosts",
 )
+
+# Directories of this machine that xv cannot know about (a daemon's control socket in a project directory): the
+# user lists them in this file under $XDG_CONFIG_HOME (default ~/.config), one absolute path per line, and _bwrap
+# hides each one that exists. Blank lines and lines that start with # are skipped. A file and not an environment
+# variable, so that every xv call applies it, whatever environment its caller happens to have.
+HIDE_DIRS_FILE = "xvendor/hide-dirs"
 
 # Only the system copy: a sandbox-exec earlier on PATH could be anything.
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -156,8 +164,10 @@ def _secret_items(home: Path, own_state: Path | None) -> list[tuple[Path, list[s
     paths = [home / rel for rel in SECRET_PATHS]
     for pattern in SECRET_GLOBS:
         paths += [p for p in home.glob(pattern) if p.is_file()]
-    for p in paths:
-        p = p.resolve()  # a symlinked dir must mask the real path the vendor can also reach
+    if (xauth := _xauthority()) is not None:
+        paths.append(xauth)
+    # a symlinked dir must mask the real path the vendor can also reach; $XAUTHORITY often names ~/.Xauthority again
+    for p in dict.fromkeys(p.resolve() for p in paths):
         if own_state is not None and p.is_relative_to(own_state):
             continue
         if p.is_dir():
@@ -165,6 +175,60 @@ def _secret_items(home: Path, own_state: Path | None) -> list[tuple[Path, list[s
         elif p.is_file():
             out.append((p, ["--ro-bind", "/dev/null", str(p)]))
     return out
+
+
+def _xauthority() -> Path | None:
+    """The file $XAUTHORITY names, resolved, or None: where a session keeps the X11 cookie when not in ~/.Xauthority."""
+    raw = os.environ.get("XAUTHORITY")
+    return Path(raw).resolve() if raw and Path(raw).is_file() else None
+
+
+def hide_dirs_file() -> Path:
+    """The file where the user lists more directories to hide (see HIDE_DIRS_FILE). A relative $XDG_CONFIG_HOME
+    is ignored, as the XDG base directory specification says: it would name a file in the job's directory."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base and os.path.isabs(base) else Path.home() / ".config") / HIDE_DIRS_FILE
+
+
+def user_hide_dirs(
+    state: Path | None = None, tmpdir: Path | None = None, cwd: Path | None = None, writable: Path | None = None
+) -> tuple[list[Path], list[str]]:
+    """(the directories hide_dirs_file() lists that exist, resolved; the entries that do not exist). No file, no
+    directories. The arguments are what a job cannot run without. Raises ValueError, worded '<file>:<line>: <why>',
+    when the file cannot be read, when an entry is not an absolute path, when it exists and is not a directory, or
+    when it holds one of the arguments: skipping it would leave in view what the user meant to hide."""
+    file = hide_dirs_file()
+    try:
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return [], []
+    except OSError as e:
+        raise ValueError(f"{file}: cannot read the list of directories to hide: {e.strerror}") from None
+    needed = (
+        (state, "the vendor's state directory"),
+        (tmpdir, "xv's temporary directory"),
+        (cwd, "the job's directory"),
+        (writable, "the --write directory"),
+    )
+    hidden: list[Path] = []
+    missing: list[str] = []
+    for n, line in enumerate(lines, 1):
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        if not os.path.isabs(raw):
+            raise ValueError(f"{file}:{n}: {raw!r} is not an absolute path")
+        d = Path(raw).resolve()
+        if not d.exists():
+            missing.append(raw)
+            continue
+        if not d.is_dir():
+            raise ValueError(f"{file}:{n}: {raw} is not a directory; list the directory that holds it")
+        for path, role in needed:
+            if path is not None and path.resolve().is_relative_to(d):
+                raise ValueError(f"{file}:{n}: {d} would hide {path}, {role}")
+        hidden.append(d)
+    return hidden, missing
 
 
 def _hide_secrets(home: Path, own_state: Path | None) -> list[str]:
@@ -454,8 +518,15 @@ def _bwrap(
     # reads can leave with the conversation: blank out credentials. Placed before the --bind entries below.
     # secrets that sit inside the writable dir (a worktree under ~/projects/<x>/) are masked after the --bind below
     hide_after = []
+    xauth = _xauthority()
+    # $XAUTHORITY under /run or the private /tmp is gone with them, unless one of these binds brings back a
+    # directory that holds it: then its mask has to come after that bind (hide_last)
+    brought_back = [back, tmpdir]
+    xauth_gone = None
     for path, args in _secret_items(Path.home(), own_state):
-        if writable is not None and path.is_relative_to(writable):
+        if path == xauth and (path.is_relative_to("/run") or path.is_relative_to(TMP)):
+            xauth_gone = path
+        elif writable is not None and path.is_relative_to(writable):
             hide_after += args
         else:
             hide += args
@@ -499,6 +570,13 @@ def _bwrap(
             write += ["--ro-bind", str(common), str(common)]  # git in DIR reads the repository through it
         write += ["--bind", str(writable), str(writable), "--ro-bind", str(writable / ".git"), str(writable / ".git")]
         write += hide_after
+        brought_back += [writable, common]
+    hide_last = []
+    if xauth_gone is not None and any(b is not None and xauth_gone.is_relative_to(b) for b in brought_back):
+        hide_last += ["--ro-bind", "/dev/null", str(xauth_gone)]
+    # The user's own list goes last, on top of every bind above, so that none of them brings a listed directory
+    # back. A listed directory that holds something the job cannot run without is refused instead.
+    user_hide = [a for d in user_hide_dirs(state, tmpdir, cwd, writable)[0] for a in ("--tmpfs", str(d))]
     return [
         "bwrap",
         "--ro-bind",
@@ -517,6 +595,8 @@ def _bwrap(
         "--bind",
         tmp,
         tmp,
+        *hide_last,
+        *user_hide,
         "--setenv",
         "TMPDIR",
         tmp,

@@ -60,6 +60,10 @@ def launch(store: JobStore, job: str, n: int) -> None:
         if k not in ("TMUX", "TMUX_PANE"):
             env += ["-e", f"{k}={v}"]
     env += ["-e", f"XV_DATA={store.jobs.parent}", "-e", "XV_PANE=1"]
+    # dropped above as credential-like, but the round has to know which file to hide (isolation._xauthority); the
+    # vendor still does not get it: _run scrubs the environment again before starting the CLI
+    if xauth := os.environ.get("XAUTHORITY"):
+        env += ["-e", f"XAUTHORITY={xauth}"]
     if pane_alive(meta["pane"]):
         # respawn-pane clears the visible screen without moving it into history, so the end of the
         # previous round would be lost when scrolling back; save it for the next _run to print first

@@ -11,9 +11,13 @@ import time
 import pytest
 
 from xvendor import cli, isolation, runner
-from xvendor.jobs import JOB_ID_RE
+from xvendor.jobs import JOB_ID_RE, JobStore
 
 needs_bwrap = pytest.mark.usefixtures("real_bwrap")
+# the user's list of directories to hide is applied by bwrap, so xv reads it on Linux only
+HIDE_LINE = (
+    r"extra hidden directories: none \(\S+/xvendor/hide-dirs does not exist\)\n" if sys.platform == "linux" else ""
+)
 
 
 @pytest.fixture
@@ -433,7 +437,7 @@ def test_ask_refuses_when_other_writer_running(xv, tmp_path):
 def test_doctor_ok(xv):
     proc = xv("doctor", "codex", XV_FAKE_RUN_PROMPT=1)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert re.fullmatch(r"codex  ok  \d+s\n", proc.stdout)
+    assert re.fullmatch(r"codex  ok  \d+s\n" + HIDE_LINE, proc.stdout)
 
 
 @pytest.fixture
@@ -482,7 +486,70 @@ def test_doctor_reports_vendor_error(xv, fixture_path):
 def test_doctor_missing_cli(xv_no_round):
     proc = xv_no_round("doctor", "agy", PATH="/usr/bin:/bin")
     assert proc.returncode == 1
-    assert proc.stdout == "agy    FAIL  0s  agy not found on PATH\n"
+    assert re.fullmatch(r"agy    FAIL  0s  agy not found on PATH\n" + HIDE_LINE, proc.stdout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="xv reads the list of directories to hide on Linux only")
+def test_start_and_ask_refuse_a_hide_dirs_file_they_cannot_apply(xv_no_round, data, tmp_path, hide_dirs):
+    cwd = tmp_path / "job"
+    cwd.mkdir()
+    file = hide_dirs("# daemons", "relative/dir")
+    proc = xv_no_round("start", "codex", "-m", "x", "--no-pane", "--cwd", cwd)
+    assert (proc.returncode, proc.stderr) == (2, f"xv: {file}:2: 'relative/dir' is not an absolute path\n")
+    hide_dirs("", cwd)
+    proc = xv_no_round("start", "codex", "-m", "x", "--no-pane", "--cwd", cwd)
+    assert (proc.returncode, proc.stderr) == (2, f"xv: {file}:2: {cwd} would hide {cwd}, the job's directory\n")
+    assert not (data / "jobs").exists()  # neither start made a job
+    # a job that ran before the file went wrong: ask stops before it makes the next round
+    store = JobStore(data)
+    job = store.create("codex", str(cwd), 60, True, None, "q")
+    store.update(job, status="done", session="s1")
+    proc = xv_no_round("ask", job, "-m", "again")
+    assert (proc.returncode, proc.stderr) == (2, f"xv: {file}:2: {cwd} would hide {cwd}, the job's directory\n")
+    assert store.meta(job)["round"] == 1 and not (data / "jobs" / job / "round-2").exists()
+
+
+def test_doctor_reports_a_hide_dirs_file_it_cannot_apply_in_one_line(fake_home, fakes_dir, monkeypatch, hide_dirs):
+    # in process and with the real wrap(): it raises before any bwrap is run, so this needs no sandbox
+    monkeypatch.setattr(isolation.sys, "platform", "linux")
+    monkeypatch.setattr(isolation.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(isolation, "pidns_error", lambda: None)
+    monkeypatch.setenv("PATH", f"{fakes_dir}{os.pathsep}{os.environ['PATH']}")
+    file = hide_dirs("/nonexistent/xv-test", str(fake_home / ".codex" / "config.toml"))
+    problem, secs = cli._doctor("codex")
+    assert (problem, secs) == (
+        f"{file}:2: {fake_home / '.codex' / 'config.toml'} is not a directory; list the directory that holds it",
+        0,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="xv reads the list of directories to hide on Linux only")
+def test_doctor_prints_what_the_hide_dirs_file_adds(tmp_path, monkeypatch, capsys, hide_dirs):
+    monkeypatch.setattr(cli, "_doctor", lambda vendor: (None, 3))
+    args = cli.build_parser().parse_args(["doctor", "codex"])
+
+    def last_line() -> str:
+        assert cli.cmd_doctor(None, args) == 0
+        out = capsys.readouterr().out.splitlines()
+        assert out[0] == "codex  ok  3s" and len(out) == 2
+        return out[1]
+
+    file = isolation.hide_dirs_file()
+    assert last_line() == f"extra hidden directories: none ({file} does not exist)"
+    hide_dirs("# nothing yet")
+    assert last_line() == f"extra hidden directories: none from {file}"
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    hide_dirs(a, tmp_path / "typo", b)
+    assert (
+        last_line() == f"extra hidden directories: 2 from {file}: {a}, {b}; listed but not found: {tmp_path / 'typo'}"
+    )
+    # a file xv cannot apply: the vendor lines say why, and no line claims anything is hidden
+    hide_dirs("relative")
+    monkeypatch.setattr(cli, "_doctor", lambda vendor: (f"{file}:1: 'relative' is not an absolute path", 0))
+    assert cli.cmd_doctor(None, args) == 1
+    assert capsys.readouterr().out == f"codex  FAIL  0s  {file}:1: 'relative' is not an absolute path\n"
 
 
 def test_list_empty(xv_no_round):

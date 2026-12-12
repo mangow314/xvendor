@@ -165,6 +165,7 @@ def cmd_start(store: JobStore, args) -> int:
         for path, role in put_back:
             if why := isolation.tmp_cwd_error(path, Path(tempfile.gettempdir()).resolve(), role):
                 raise Fail(why)
+    _check_hide_dirs(args.vendor, cwd.resolve(), writable)
     pidns = os.environ.get("XV_NO_PIDNS") != "1"
     if not pidns and writable is not None:
         raise Fail(
@@ -207,6 +208,18 @@ def cmd_start(store: JobStore, args) -> int:
     return 0
 
 
+def _check_hide_dirs(vendor: str, cwd: Path, writable: Path | None) -> None:
+    """Refuse before a job or a round is made when the user's list of directories to hide cannot be applied to it.
+    The round checks again (isolation._bwrap): the file can change in between."""
+    if sys.platform != "linux":
+        return
+    tmp = Path(tempfile.gettempdir()).resolve()
+    try:
+        isolation.user_hide_dirs(isolation.state_dir(vendor), tmp, cwd, writable)
+    except ValueError as e:
+        raise Fail(str(e)) from None
+
+
 def cmd_ask(store: JobStore, args) -> int:
     job = store.resolve(args.job)
     if args.profile is not None or args.cwd is not None or args.write is not None or args.no_pane:
@@ -221,6 +234,7 @@ def cmd_ask(store: JobStore, args) -> int:
         )
     if meta.get("mode", "read") == "write" and (busy := store.running_writable(meta["writable"])):
         raise Fail(f"another job is still writing {meta['writable']}: {busy}")
+    _check_hide_dirs(meta["vendor"], Path(meta["cwd"]), Path(meta["writable"]) if meta.get("writable") else None)
     n = store.new_round(job, req)
     if args.timeout is not None:
         store.update(job, timeout=args.timeout)
@@ -427,7 +441,10 @@ def _doctor(vendor: str) -> tuple[str | None, int]:
         expected = f"{probe.stat().st_ino} {DOCTOR_PROBE}"
         store = JobStore(Path(d))
         job = store.create(vendor, d, DOCTOR_TIMEOUT, True, None, DOCTOR_PROMPT, None, pidns)
-        status = runner.run_round(store, job, 1, vendor_for(vendor), popen_env=runner.scrub_env(os.environ))
+        try:
+            status = runner.run_round(store, job, 1, vendor_for(vendor), popen_env=runner.scrub_env(os.environ))
+        except (isolation.UnsupportedPlatform, ValueError, RuntimeError) as e:
+            return str(e), 0  # the sandbox line could not be built; nothing was started
         meta = store.meta(job)
         secs = meta.get("secs") or 0
         if status == "done":
@@ -449,6 +466,22 @@ def cmd_doctor(store: JobStore, args) -> int:
         results = list(pool.map(_doctor, vendors))
     for vendor, (problem, secs) in zip(vendors, results, strict=True):
         print(f"{vendor:<6} {'ok' if problem is None else 'FAIL'}  {secs}s" + (f"  {problem}" if problem else ""))
+    if sys.platform == "linux":
+        # what the user's own list adds to the sandbox, so that a file xv does not read is noticed
+        file = isolation.hide_dirs_file()
+        try:
+            hidden, missing = isolation.user_hide_dirs()
+        except ValueError:
+            pass  # every vendor line above already ends with the reason
+        else:
+            if not file.exists():
+                found = f"none ({file} does not exist)"
+            elif hidden:
+                found = f"{len(hidden)} from {file}: {shown([str(d) for d in hidden])}"
+            else:
+                found = f"none from {file}"
+            skipped = f"; listed but not found: {shown(missing)}" if missing else ""
+            print(f"extra hidden directories: {found}{skipped}")
     return 0 if all(problem is None for problem, _ in results) else 1
 
 

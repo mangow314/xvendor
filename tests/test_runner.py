@@ -248,6 +248,7 @@ def test_scrub_env():
         "AWS_SECRET_ACCESS_KEY": "d",
         "MY_CREDENTIALS": "e",
         "OAUTH_THING": "f",
+        "XAUTHORITY": "/x/cookie",  # the vendor is not told where the X11 cookie is
         "XV_DATA": "/d",
         "CODEX_HOME": "/c",
         "LC_ALL": "C",

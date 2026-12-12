@@ -312,10 +312,11 @@ bubblewrap (`bwrap`) layout:
   `~/.codex/history.jsonl`, `~/.Xauthority` and the file `$XAUTHORITY` names
   when that is set (the X11 cookie, which an X server that checks
   authorization asks a program for before it lets it use your display;
-  hiding the file does not close the display: an X server that does not
-  check authorization, such as an Xwayland started without `-auth`, lets
-  the vendor in without it, and the abstract socket described above stays
-  reachable;
+  hiding the file does nothing against a server that does not ask for it:
+  an Xwayland started without `-auth` accepts any program that runs as
+  you, so what keeps the vendor off it is that its socket is out of reach,
+  which holds for a socket file under `/tmp` and not for an abstract
+  socket, as described above;
   a file under `/run` or `/tmp` is already gone with those, and is blanked
   out as well when a directory `xv` puts back holds it), on macOS the Chrome, Chromium, Brave, Firefox
   and Bitwarden CLI folders under `~/Library/Application Support` and

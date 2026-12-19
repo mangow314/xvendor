@@ -63,10 +63,25 @@ SECRET_PATHS = (
     "Library/Application Support/Firefox",
     "Library/Cookies",
     "Library/Application Support/Bitwarden CLI",
+    # the rest of the chezmoi settings' sandbox denyRead / credentials list: API key, webhooks, agent PAT, router logins
+    ".config/anthropic/api_key",
+    ".config/cc-director/slack-webhook",
+    ".config/cc-director/slack-webhook-mail",
+    ".config/claude-agent/gh-token",
+    ".config/mikrotik-check",
 )
 
-# Home-relative glob patterns for per-project secret files: .env, .env.* and .envrc.
-SECRET_GLOBS = ("projects/*/.env", "projects/*/.env.*", "projects/*/*/.env", "projects/*/.envrc")
+# Home-relative glob patterns for secret files: per-project .env, .env.* and .envrc, the chezmoi age key per machine,
+# and Claude Code channel plugin .env files.
+SECRET_GLOBS = (
+    "projects/*/.env",
+    "projects/*/.env.*",
+    "projects/*/*/.env",
+    "projects/*/*/.env.event",
+    "projects/*/.envrc",
+    ".config/chezmoi/key-*.txt",
+    ".claude/channels/*/.env",
+)
 
 # Under ~/.gemini/antigravity-cli: config (hooks / MCP) and built-in skills stay read-only. bin/ (the agentapi
 # launcher script) is a per-round throwaway copy: agy rewrites bin/agentapi before every run_command, so a

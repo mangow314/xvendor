@@ -590,6 +590,33 @@ def test_unknown_vendor_rejected(tmp_path):
         wrap("gpt", ["gpt"], tmp_path)
 
 
+def test_secret_lists_cover_the_chezmoi_settings_deny_list():
+    # every home path in the chezmoi settings' sandbox denyRead and credentials.files (key-<machine>.txt as a glob)
+    paths = {
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".config/gh",
+        ".npmrc",
+        ".pgpass",
+        ".config/anthropic/api_key",
+        ".config/cc-director/slack-webhook",
+        ".config/cc-director/slack-webhook-mail",
+        ".config/claude-agent/gh-token",
+        ".config/mikrotik-check",
+    }
+    globs = {
+        ".config/chezmoi/key-*.txt",
+        ".claude/channels/*/.env",
+        "projects/*/.env",
+        "projects/*/.envrc",
+        "projects/*/*/.env",
+        "projects/*/*/.env.event",
+    }
+    assert paths <= set(isolation.SECRET_PATHS)
+    assert globs <= set(isolation.SECRET_GLOBS)
+
+
 def probe(path):
     return [sys.executable, "-c", f"open({str(path)!r}, 'w').write('x')"]
 

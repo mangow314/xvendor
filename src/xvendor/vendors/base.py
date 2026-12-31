@@ -9,7 +9,9 @@ if TYPE_CHECKING:
 class Vendor(Protocol):
     name: str
 
-    def build(self, round: int, session: str | None, prompt: str, profile: str | None, mode: str) -> list[str]: ...
+    def build(
+        self, round: int, session: str | None, prompt: str, profile: str | None, mode: str, model: str | None
+    ) -> list[str]: ...
 
     def parse(self, line: str) -> Event | None: ...
 

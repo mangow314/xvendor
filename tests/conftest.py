@@ -1,5 +1,6 @@
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -121,3 +122,22 @@ def fake_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CODEX_HOME", raising=False)
     return home
+
+
+@pytest.fixture
+def agy_record(fake_home):
+    """agy_record("conv", "Model X") adds one answer to the conversation's database the way agy 1.6.7 does: field 21
+    inside field 1 is the model's name. None writes a record without one."""
+
+    def add(session: str, model: str | None) -> None:
+        inner = b"\x08\x01" + (b"" if model is None else b"\xaa\x01" + bytes([len(model)]) + model.encode())
+        db = fake_home / ".gemini" / "antigravity-cli" / "conversations" / f"{session}.db"
+        db.parent.mkdir(exist_ok=True)
+        con = sqlite3.connect(db)
+        with con:
+            con.execute("CREATE TABLE IF NOT EXISTS gen_metadata (idx integer PRIMARY KEY, data blob)")
+            idx = con.execute("SELECT count(*) FROM gen_metadata").fetchone()[0]
+            con.execute("INSERT INTO gen_metadata VALUES (?, ?)", (idx, b"\x0a" + bytes([len(inner)]) + inner))
+        con.close()
+
+    return add

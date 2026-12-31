@@ -96,9 +96,19 @@ xv doctor [codex] [agy]            # one tiny real round per vendor: can it run 
 xv start codex --profile xv-review --file brief.md                 # review: web search off
 xv start codex --profile xv-survey --cwd /path/to/clean/dir -m "…" # survey: cached web search
 
+# agy with another model than its default, e.g. when the Gemini quota is used up (names: agy models)
+xv start agy --model claude-opus-5-5-high --file brief.md
+
 # write mode: the vendor may write inside one directory only
 xv start codex --write /path/to/worktree --file brief.md
 ```
+
+**Model.** `--model NAME` (agy only) is passed to agy as is, in every round of
+the job; without it agy uses the model in its `settings.json`. `agy models`
+lists the names. agy refuses an unknown name and the round fails with its
+message. In `meta.json`, `model_requested` is the name you gave and `model` is
+the one agy recorded for the latest round's first answer (`null` until that
+answer ends, or if agy left no record).
 
 **Profiles.** `--profile NAME` (codex only) loads `NAME.config.toml` from
 `$CODEX_HOME` (default `~/.codex`) on top of your base codex config. Two are
@@ -438,9 +448,9 @@ What this does not cover:
 ## Adding a vendor
 
 1. Implement the `Vendor` Protocol from `src/xvendor/vendors/base.py`, three
-   methods: `build(round, session, prompt, profile, mode)` returns the
+   methods: `build(round, session, prompt, profile, mode, model)` returns the
    command line (`mode` is `"read"` or `"write"`; pick the vendor's sandbox
-   flag from it), `parse(line)` turns one event-stream line into an `Event`
+   flag from it; `model` is `--model` or `None`), `parse(line)` turns one event-stream line into an `Event`
    or `None`, and `result(lines)` returns `(session, response, ok)`.
 2. Register it in `vendor_for` in `src/xvendor/cli.py` (and the `choices` of
    `xv start`).

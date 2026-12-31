@@ -29,7 +29,17 @@ def _unwrap(command: str) -> str:
 class CodexVendor:
     name = "codex"
 
-    def build(self, round: int, session: str | None, prompt: str, profile: str | None, mode: str = "read") -> list[str]:
+    def build(
+        self,
+        round: int,
+        session: str | None,
+        prompt: str,
+        profile: str | None,
+        mode: str = "read",
+        model: str | None = None,
+    ) -> list[str]:
+        if model:
+            raise ValueError("--model is only supported for agy")
         sandbox = "workspace-write" if mode == "write" else "read-only"
         # -p must precede exec: `codex exec resume -p` is rejected (2026-10-10)
         pf = ["-p", profile] if profile else []

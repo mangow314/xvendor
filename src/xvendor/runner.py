@@ -77,7 +77,9 @@ def run_round(
     try:
         writable = Path(meta["writable"]) if meta.get("writable") else None
         try:
-            built = vendor.build(n, meta["session"], prompt, meta["profile"], meta.get("mode", "read"))
+            built = vendor.build(
+                n, meta["session"], prompt, meta["profile"], meta.get("mode", "read"), meta.get("model_requested")
+            )
             if meta.get("mode") == "write" and has_gitlinks(Path(meta["writable"])):
                 raise RuntimeError(f"{meta['writable']} now has submodule entries (gitlinks); refusing the write round")
             argv = wrap(vendor.name, built, tmpdir, writable, pidns=meta.get("pidns", True), cwd=Path(meta["cwd"]))

@@ -69,9 +69,14 @@ xv doctor [codex] [agy]            # 每家跑一次極小的真實請求：現�
 xv start codex --profile xv-review --file brief.md                 # review：關閉 web search
 xv start codex --profile xv-survey --cwd /path/to/clean/dir -m "…" # survey：cached web search
 
+# agy 改用預設以外的模型，例如 Gemini 額度用完時（名稱用 agy models 查）
+xv start agy --model claude-opus-5-5-high --file brief.md
+
 # 寫入模式：廠商只能寫一個目錄
 xv start codex --write /path/to/worktree --file brief.md
 ```
+
+**模型。** `--model NAME`（僅 agy）原樣傳給 agy，這個 job 的每一輪都帶；沒給時 agy 用自己 `settings.json` 裡的模型。名稱用 `agy models` 查。agy 不認得的名稱會被它拒絕，這一輪以它的錯誤訊息失敗。`meta.json` 裡 `model_requested` 是你給的名稱，`model` 是 agy 為最近一輪第一個回答記下的模型（那個回答結束前，或 agy 沒留紀錄時，是 `null`）。
 
 **Profile。** `--profile NAME`（僅 codex）會在你的 codex 基底設定之上，載入 `$CODEX_HOME`（預設 `~/.codex`）裡的 `NAME.config.toml`。有兩個是給 `xv` 用的；本 repo 不附檔，請自己建立：
 
@@ -159,7 +164,7 @@ agy 跑在 `sandbox-exec` 裡，用一份 Seatbelt 規則對應 bubblewrap 的�
 
 ## 新增廠商
 
-1. 實作 `src/xvendor/vendors/base.py` 的 `Vendor` Protocol，三個方法：`build(round, session, prompt, profile, mode)` 回傳指令列（`mode` 是 `"read"` 或 `"write"`，依它選廠商的沙箱旗標）、`parse(line)` 把事件流的一行轉成 `Event` 或 `None`、`result(lines)` 回傳 `(session, response, ok)`。
+1. 實作 `src/xvendor/vendors/base.py` 的 `Vendor` Protocol，三個方法：`build(round, session, prompt, profile, mode, model)` 回傳指令列（`mode` 是 `"read"` 或 `"write"`，依它選廠商的沙箱旗標；`model` 是 `--model` 的值或 `None`）、`parse(line)` 把事件流的一行轉成 `Event` 或 `None`、`result(lines)` 回傳 `(session, response, ok)`。
 2. 在 `src/xvendor/cli.py` 的 `vendor_for` 註冊（`xv start` 的 `choices` 也要加）。
 3. 在 `src/xvendor/isolation.py` 宣告它的狀態目錄，以及其中哪些項目維持唯讀。沒宣告的話，`check()` 會拒絕執行該廠商。
 

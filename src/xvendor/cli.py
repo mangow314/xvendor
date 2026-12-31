@@ -75,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--write", metavar="DIR", help="let the vendor write inside DIR only (default cwd = DIR)")
     p.add_argument("--timeout", type=nonneg_int, default=DEFAULT_TIMEOUT)
     p.add_argument("--profile")
+    p.add_argument("--model", help="agy only: model for every round of the job, passed to agy as is (see `agy models`)")
     p.add_argument("--no-pane", action="store_true")
 
     p = sub.add_parser("ask", help="send a follow-up round to a job")
@@ -85,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cwd", help=argparse.SUPPRESS)
     p.add_argument("--write", help=argparse.SUPPRESS)
     p.add_argument("--profile", help=argparse.SUPPRESS)
+    p.add_argument("--model", help=argparse.SUPPRESS)
     p.add_argument("--no-pane", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("wait", help="wait for the current round to finish")
@@ -189,6 +191,11 @@ def cmd_start(store: JobStore, args) -> int:
         codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         if not (codex_home / f"{args.profile}.config.toml").is_file():
             raise Fail(f"codex profile not found: {codex_home / (args.profile + '.config.toml')}")
+    if args.model is not None:
+        if args.vendor != "agy":
+            raise Fail("--model is only supported for agy")
+        if not args.model.strip():  # agy takes an empty name as none given and runs its default
+            raise Fail("--model must not be empty")
     if writable is not None and (busy := store.running_writable(str(writable))):
         raise Fail(f"another job is still writing {writable}: {busy}")
     job = store.create(
@@ -200,6 +207,7 @@ def cmd_start(store: JobStore, args) -> int:
         req,
         str(writable) if writable else None,
         pidns,
+        args.model,
     )
     panes.launch(store, job, 1)
     if args.no_pane or not panes.in_tmux():
@@ -222,8 +230,11 @@ def _check_hide_dirs(vendor: str, cwd: Path, writable: Path | None) -> None:
 
 def cmd_ask(store: JobStore, args) -> int:
     job = store.resolve(args.job)
-    if args.profile is not None or args.cwd is not None or args.write is not None or args.no_pane:
-        raise Fail("ask only takes --file, -m and --timeout; profile, cwd, write dir and pane stay as set by start")
+    fixed = (args.profile, args.model, args.cwd, args.write)
+    if any(v is not None for v in fixed) or args.no_pane:
+        raise Fail(
+            "ask only takes --file, -m and --timeout; profile, model, cwd, write dir and pane stay as set by start"
+        )
     req = read_request(args)
     meta = store.meta(job)
     if meta["status"] == "running":

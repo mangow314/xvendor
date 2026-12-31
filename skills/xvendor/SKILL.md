@@ -37,6 +37,7 @@ Do not use this skill when the other model has to change files outside one named
 xv start <codex|agy> --file brief.md [--cwd DIR] [--timeout SEC] [--no-pane]   # prints the job id
 xv start <codex|agy> -m "short request"
 xv start codex --profile NAME -m "..."   # uses $CODEX_HOME/NAME.config.toml (default ~/.codex), e.g. xv-review, xv-survey
+xv start agy --model NAME --file brief.md   # another model than agy's default, e.g. claude-opus-5-5-high; names: `agy models`
 xv start <codex|agy> --write DIR --file brief.md   # write mode: the vendor may write inside DIR only
 xv wait  <job-id> [--timeout SEC]        # blocks until the round is no longer running; rc 0 = done
 xv show  <job-id> [ROUND]                # prints response.md (latest round by default)
@@ -54,13 +55,14 @@ Run `xv doctor` after a job fails without a clear reason, or after the environme
 
 - Inside tmux: `start` opens a pane beside the caller (without taking focus) that shows the event stream; `ask` reuses the same pane. Outside tmux, or with `--no-pane`: the round runs in the background.
 - `start --timeout` defaults to 1200 seconds; `ask` keeps the job's timeout unless given one, and `wait` waits that long plus 60 seconds unless given `--timeout`. In testing, an agy review of one 1100-line file took 739 seconds and codex took 92; give agy 1800 for wide tasks.
+- agy's Gemini models and its Claude models have separate quotas. When an agy round fails because the Gemini quota is used up, start a new job with `--model claude-opus-5-5-high`; xv never switches by itself. `xv ask` keeps the job's model and takes no `--model`. An unknown name fails the round with agy's list of names. meta `model_requested` is the name given, `model` the one agy recorded for the round. A Claude model in agy is not a different vendor from you: say so when you report such a review.
 - `xv wait` blocks. A single Bash call is capped at 10 minutes, so use `run_in_background` for longer waits, or wait in steps with `xv wait <job-id> --timeout 540`.
 
 ## Job directory
 
 ```
 ${XV_DATA:-~/.local/share/xvendor}/jobs/<job-id>/
-|-- meta.json            vendor, cwd, session id, model, round, status, rc, secs, pane, run_pid, run_pgid
+|-- meta.json            vendor, cwd, session id, model_requested, model, round, status, rc, secs, pane, run_pid, run_pgid
 `-- round-N/
     |-- request.md       the request that was sent
     |-- response.md      the other model's final answer, taken from the event stream
@@ -94,5 +96,5 @@ status is one of `running`, `done`, `failed`, `timeout`, `stopped`. On `failed`,
 - agy uses many tokens: the same review cost about 2.5 times as many as codex in testing.
 - codex's stderr may carry ERROR lines from the user's own codex setup (for example MCP servers that fail to authenticate). Those lines alone do not fail a round: the status comes from the exit code and the event stream on stdout. Read `stderr.log` when a round fails.
 - Talking to an interactive codex or agy pane is not supported: that would mean typing into it and scraping the screen, which is what xv exists to avoid.
-- `--profile` works with codex only.
+- `--profile` works with codex only, `--model` with agy only.
 - Memory is writable: agy's `brain/` and codex's `memories/` live in the vendor's state directory, so an injected instruction can be stored there and affect the user's next interactive, unsandboxed codex or agy session. xv does not prevent this.

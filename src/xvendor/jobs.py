@@ -46,6 +46,7 @@ class JobStore:
         request: str,
         writable: str | None = None,
         pidns: bool = True,
+        model: str | None = None,
     ) -> str:
         if not self.jobs.exists():
             self.jobs.mkdir(parents=True)
@@ -67,6 +68,7 @@ class JobStore:
                 "writable": writable,
                 "pidns": pidns,
                 "session": None,
+                "model_requested": model,  # start --model; "model" is the one the round ran
                 "model": None,
                 "pane": None,
                 "round": 1,

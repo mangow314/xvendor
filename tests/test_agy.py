@@ -102,12 +102,24 @@ def test_result_codex_fixture_is_empty(v, fixture_lines):
     assert v.result(fixture_lines("codex-done")) == (None, "", False)
 
 
-def test_model_from_settings(v, tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    state = tmp_path / ".gemini" / "antigravity-cli"
-    state.mkdir(parents=True)
+def test_build_model_every_round(v):
+    assert v.build(1, None, "hi", None, model="Claude Opus 5.5 (High)")[-2:] == ["--model", "Claude Opus 5.5 (High)"]
+    argv = v.build(2, "conv-1", "again", None, model="claude-opus-5-5-high")
+    assert argv[-4:] == ["--model", "claude-opus-5-5-high", "--conversation", "conv-1"]
+
+
+def test_model_of_this_round(v, fake_home, agy_record):
+    assert v.model("c", 0) is None  # no database yet
+    agy_record("c", "Claude Opus 5.5 (Medium)")
+    assert v.model("c", 0) == "Claude Opus 5.5 (Medium)"
+    v.build(2, "c", "again", None)
+    assert v.model("c", 0) is None  # round 1's record does not count
+    agy_record("c", "Gemini Neon (XHigh)")
+    assert v.model("c", 0) == "Gemini Neon (XHigh)"
+
+
+def test_model_unreadable_record(v, fake_home, agy_record):
+    agy_record("c", None)
     assert v.model("c", 0) is None
-    (state / "settings.json").write_text('{"model": "Gemini X (High)"}')
-    assert v.model("c", 0) == "Gemini X (High)"
-    (state / "settings.json").write_text("{}")
-    assert v.model("c", 0) is None
+    (fake_home / ".gemini" / "antigravity-cli" / "conversations" / "d.db").write_text("not a database")
+    assert v.model("d", 0) is None

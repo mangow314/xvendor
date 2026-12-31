@@ -335,3 +335,20 @@ def test_model_unknown(store, tmp_path, env, fixture_path):
     runner.run_round(store, job, 1, CodexVendor(), got.append, popen_env=env(fixture_path("codex-done")))
     assert store.meta(job)["model"] is None
     assert [e.text for e in got if e.kind == "model"] == ["unknown"]
+
+
+def test_requested_model_kept_for_follow_up(store, tmp_path, env, fixture_path, agy_record, monkeypatch):
+    monkeypatch.setattr(runner, "wrap", lambda vendor, argv, tmpdir, writable=None, pidns=True, cwd=None: list(argv))
+    session = "0a85aca6-fc8a-46bd-9c66-81ccf6534908"
+    job = store.create("agy", str(tmp_path), 30, True, None, "question", model="claude-opus-5-5")
+    agy_record(session, "Claude Opus 5.5 (Medium)")
+    out = tmp_path / "argv.json"
+    e = env(fixture_path("agy-done"), XV_FAKE_ARGV_OUT=out)
+    assert runner.run_round(store, job, 1, AgyVendor(), popen_env=e) == "done"
+    assert store.meta(job)["model"] == "Claude Opus 5.5 (Medium)"
+    n = store.new_round(job, "again")
+    runner.run_round(store, job, n, AgyVendor(), popen_env=e)
+    argv = json.loads(out.read_text(encoding="utf-8"))
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+    m = store.meta(job)
+    assert (m["model_requested"], m["model"]) == ("claude-opus-5-5", None)  # round 2 left no record of its own
